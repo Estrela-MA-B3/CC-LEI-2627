@@ -129,3 +129,22 @@ def recebeMensagemSubControl(client_socket: socket.socket) -> bytearray:
         raise
     return resultado
 
+def alteraPorta(mensagem: bytearray, nova_porta: int) -> bytes:
+    # Extrair o byte de flags
+    flags = mensagem[1]
+
+    # Verificar se rs=True e ps=False
+    rs = (flags >> 5) & 1
+    ps = (flags >> 6) & 1
+
+    if rs and not ps:
+        # Copiar a mensagem para um bytearray
+        nova_mensagem = bytearray(mensagem)
+
+        # Substituir os 2 bytes da porta (bytes 3 e 4)
+        nova_mensagem[3:5] = nova_porta.to_bytes(2, byteorder="big")
+
+        return bytes(nova_mensagem)
+
+    # Se não existir campo porta, devolver a mensagem original
+    return bytes(mensagem)

@@ -123,11 +123,16 @@ class Subscriber:
 
     def tratamentoEventCast(self,mensagem:bytes,addr:tuple[str,int],data_socket:socket.socket):
         try:
-            ack, qos, message_id, identificador, topico, metrica = eventCast.interpretarEventCast(mensagem)
-            ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
-            data_socket.sendto(ack_message,addr)
-            self.regista_mensagem(self.id,message_id,topico,metrica,qos)
-        except OSError:        
+            ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
+            if valida:
+                ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
+                data_socket.sendto(ack_message,addr)
+                self.regista_mensagem(self.id,message_id,topico,metrica,qos)
+            else:
+                retransmit_message = eventCast.controiFastRetransmitMessage(message_id,self.id,topico)
+                data_socket.sendto(retransmit_message,addr)
+
+        except OSError or ValueError:        
             return
         
     # ==================================================
@@ -135,9 +140,9 @@ class Subscriber:
     # ==================================================
 
     def regista_mensagem(self,identificador:int,message_id:int,topico:str,metricaRecebida:str,qos:int):
+        qosEfetivo = self.encontraQoS(topico,qos)
+        set_registo = None
         try:
-            qosEfetivo = self.encontraQoS(topico,qos)
-            set_registo = None
             regiao, estacao, metrica = topico.split("/")
             with self.messagesLock.read:
                 if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):

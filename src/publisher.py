@@ -106,7 +106,7 @@ class Publisher:
             acks_lock:mylock.Lock = mylock.Lock()
             acks:dict[int,bool] = {}
             time.sleep(max(self.start_after-time.monotonic()+self.inicio,0))
-            thread_ack = threading.Thread(target=self.recebeAcks,args=(acks,data_socket,acks_lock,parar))
+            thread_ack = threading.Thread(target=self.recebeAcks,args=(acks,data_socket,acks_lock,parar,qos,topico))
             thread_ack.start()
             while (count>0):
                 thread_send = threading.Thread(target=self.enviaMetrica,args=(topico,acks,data_socket,message_id,qos,acks_lock))
@@ -134,12 +134,12 @@ class Publisher:
     # FUNCAO DE THREAD - ENVIA UMA METRICA E RETRANSMITE SE NECESSÁRIO
     # ==================================================================
 
-    def enviaMetrica(self,topico:str,acks:dict[int,bool],socket:socket.socket,message_id:int,qos:int, lock:mylock.Lock):
+    def enviaMetrica(self,topico:str,acks:dict[int,bool],my_socket:socket.socket,message_id:int,qos:int, lock:mylock.Lock):
         addr = self.broker_data
         message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"")
         with lock.write:
             acks[message_id]=False
-        socket.sendto(message,addr)
+        my_socket.sendto(message,addr)
         with self.logLock.write:
             util.registaLog(self.log, self.id, topico, message_id)
         inicio = time.monotonic()
@@ -149,7 +149,7 @@ class Publisher:
                 if acks[message_id]:
                     break
             try:
-                socket.sendto(message,addr)
+                my_socket.sendto(message,addr)
             except OSError:
                 break
 
@@ -157,23 +157,35 @@ class Publisher:
     # FUNCAO DE THREAD - RESPONSAVEL POR REGISTAR ACKS RECEBIDOS
     # ============================================================
 
-    def recebeAcks(self,acks:dict[int,bool],my_socket:socket.socket, lock:mylock.Lock, parar: threading.Event):
+    def recebeAcks(self,acks:dict[int,bool],my_socket:socket.socket, lock:mylock.Lock, parar: threading.Event, qos: int, topic: str):
         time.sleep(max(self.start_after-time.monotonic()+self.inicio,0))
         my_socket.settimeout(1.0)
         while not parar.is_set():
             try:
                 resposta, addr = my_socket.recvfrom(1024)
-                try:
-                    ack, qos, message_id, identificador, topico, metrica = eventCast.interpretarEventCast(resposta)
-                except Exception:
-                    continue
-                if ack:
-                    with lock.write:
-                        if message_id in acks: acks[message_id] = True
+                thread = threading.Thread(target=self.tratamentoEventCast,args=(acks,my_socket,lock,addr,qos,topic,resposta))
+                thread.start()
             except socket.timeout:
                 continue
             except OSError:
                 break
+
+    def tratamentoEventCast(self,acks: dict[int,bool], my_socket: socket.socket, lock: mylock.Lock, addr: tuple[str,int], qos: int, topic: str, resposta: bytes):
+        try:
+            ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(resposta)
+        except Exception:
+            return
+        if valida:
+            if ack:
+                if qos:
+                    with lock.write:
+                        if message_id in acks: acks[message_id] = True
+                else:
+                    message = eventCast.constroiMessage(False,qos,message_id,self.id,topic,"")
+                    my_socket.sendto(message,addr)
+
+
+        
     
 
 

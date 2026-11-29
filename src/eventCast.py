@@ -1,5 +1,21 @@
+import zlib
 
-def interpretarEventCast(dados: bytes) -> tuple[bool, int, int, int, str, str]:
+MASCARA_CHECKSUM = 0x3F  # bits 5-0
+
+def calculaChecksum(dados: bytes) -> int:
+    return zlib.crc32(dados) & MASCARA_CHECKSUM
+
+def interpretarEventCast(dados: bytes) -> tuple[bool, int, int, int, str, str, bool]:
+
+    if len(dados) < 4:
+        raise ValueError("Mensagem demasiado curta")
+
+    # VERIFICAÇÃO DO CHECKSUM
+    checksum_recebido = dados[0] & MASCARA_CHECKSUM
+    copia = bytearray(dados)
+    copia[0] &= ~MASCARA_CHECKSUM & 0xFF   # zera os 6 bits do checksum
+    valida  =  calculaChecksum(bytes(copia)) == checksum_recebido
+        
     posicao = 0
     # 1. FLAGS (8 bits)
     flags = dados[posicao]
@@ -41,7 +57,8 @@ def interpretarEventCast(dados: bytes) -> tuple[bool, int, int, int, str, str]:
         message_id,
         identificador,
         topico,
-        metrica
+        metrica,
+        valida
     )
 
 def constroiMessage(ack: bool,qos: int,message_id: int,identificador: int,topico: str,metrica: str) -> bytes:
@@ -74,10 +91,11 @@ def constroiMessage(ack: bool,qos: int,message_id: int,identificador: int,topico
             mensagem.append(len(metrica_bytes))
             # 7. MÉTRICA
             mensagem.extend(metrica_bytes)
+    # CHECKSUM sobre a mensagem completa (bits 5-0 ainda a 0)
+    mensagem[0] |= calculaChecksum(bytes(mensagem))
     return bytes(mensagem)
 
 def constroiAckMessage(message_id: int,identificador: int,topico:str) -> bytes:
-
     return constroiMessage(
         ack=True,
         qos=1,
@@ -86,3 +104,13 @@ def constroiAckMessage(message_id: int,identificador: int,topico:str) -> bytes:
         topico=topico,
         metrica=""
     )
+
+def controiFastRetransmitMessage(message_id: int, identificador: int, topico: str)->bytes:
+    return constroiMessage(
+            ack=True,
+            qos=1,
+            message_id=message_id,
+            identificador=identificador,
+            topico=topico,
+            metrica=""
+        )
