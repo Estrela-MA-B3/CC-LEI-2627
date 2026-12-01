@@ -1,8 +1,9 @@
 import socket
+from typing import Tuple
 
 SUBCONTROL_HEADER_SIZE = 3
 
-def interpretar_SubControl(dados: bytearray) -> tuple[int, bool, bool, bool, bool, bool, int, int, int, str]:
+def interpretar_SubControl(dados: bytearray) -> Tuple[int, bool, bool, bool, bool, bool, int, int, int, str]:
 
     # Ler os campos obrigatórios
     tamanhoTotal = dados[0]
@@ -67,7 +68,7 @@ def constroiAckMessage(identificador: int, portaUDP: int) -> bytes:
     )
 
 def controiMessage(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: int,topico: str,porta: int) -> bytes:
-   
+    
     # Construir o byte de flags
     flags = (
         (int(udp) << 7) |

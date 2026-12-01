@@ -6,6 +6,8 @@ import eventCast
 import util
 import configParser
 import mylock
+from typing import List,Dict,Tuple
+
 
 # ==================================================
 # PUBLISHER
@@ -18,12 +20,12 @@ class Publisher:
         self.id:int = config["id"]
         self.inicio:float = 0.0
         #Vamos assumir que é (ip,porta)
-        self.broker_control : tuple[str,int] = config["broker_control"]
-        self.broker_data : tuple[str,int] = (config["broker_control"][0],-1)
+        self.broker_control : Tuple[str,int] = config["broker_control"]
+        self.broker_data : Tuple[str,int] = (config["broker_control"][0],-1)
         self.log :str = config["log"]
         self.start_after :int= config["start_after"]
         #Vamos assumir que publish é uma lista de (topico, QoS, count, rate)
-        self.publish : list[tuple[str,int,int,int]]= config["publish"]
+        self.publish : List[Tuple[str,int,int,int]]= config["publish"]
         self.drain: int= config["drain"]
         #ESTADO
         self.runningTCP:int = len(self.publish)
@@ -40,7 +42,7 @@ class Publisher:
     # ==================================================
  
     def executar(self):
-        thread_list: list[threading.Thread] = []
+        thread_list: List[threading.Thread] = []
         try:
             #Enviar a primeira mensagem com EstablishConnection para receber o id
             self.control_socket.connect(self.broker_control)
@@ -104,7 +106,7 @@ class Publisher:
             data_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             acks_lock:mylock.Lock = mylock.Lock()
-            acks:dict[int,bool] = {}
+            acks:Dict[int,bool] = {}
             time.sleep(max(self.start_after-time.monotonic()+self.inicio,0))
             thread_ack = threading.Thread(target=self.recebeAcks,args=(acks,data_socket,acks_lock,parar,qos,topico))
             thread_ack.start()
@@ -134,7 +136,7 @@ class Publisher:
     # FUNCAO DE THREAD - ENVIA UMA METRICA E RETRANSMITE SE NECESSÁRIO
     # ==================================================================
 
-    def enviaMetrica(self,topico:str,acks:dict[int,bool],my_socket:socket.socket,message_id:int,qos:int, lock:mylock.Lock):
+    def enviaMetrica(self,topico:str,acks:Dict[int,bool],my_socket:socket.socket,message_id:int,qos:int, lock:mylock.Lock):
         addr = self.broker_data
         message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"")
         with lock.write:
@@ -157,7 +159,7 @@ class Publisher:
     # FUNCAO DE THREAD - RESPONSAVEL POR REGISTAR ACKS RECEBIDOS
     # ============================================================
 
-    def recebeAcks(self,acks:dict[int,bool],my_socket:socket.socket, lock:mylock.Lock, parar: threading.Event, qos: int, topic: str):
+    def recebeAcks(self,acks:Dict[int,bool],my_socket:socket.socket, lock:mylock.Lock, parar: threading.Event, qos: int, topic: str):
         time.sleep(max(self.start_after-time.monotonic()+self.inicio,0))
         my_socket.settimeout(1.0)
         while not parar.is_set():
@@ -170,7 +172,7 @@ class Publisher:
             except OSError:
                 break
 
-    def tratamentoEventCast(self,acks: dict[int,bool], my_socket: socket.socket, lock: mylock.Lock, addr: tuple[str,int], qos: int, topic: str, resposta: bytes):
+    def tratamentoEventCast(self,acks: Dict[int,bool], my_socket: socket.socket, lock: mylock.Lock, addr: Tuple[str,int], qos: int, topic: str, resposta: bytes):
         try:
             ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(resposta)
         except Exception:

@@ -1,10 +1,10 @@
-from typing import TypedDict, TypeAlias
+from typing import TypedDict, List,Tuple
 
 # Tipos auxiliares
-EnderecoPorta: TypeAlias = tuple[str, int]
-FluxoPublicacao: TypeAlias = tuple[str, int, int, int]
-Subscricao: TypeAlias = tuple[str, int]
-AcaoSubscricao: TypeAlias = tuple[int, bool, str, int]
+EnderecoPorta  = Tuple[str, int]
+FluxoPublicacao = Tuple[str, int, int, int]
+Subscricao = Tuple[str, int]
+AcaoSubscricao = Tuple[int, bool, str, int]
 
 # Configuração do Broker
 class ConfigBroker(TypedDict):
@@ -14,7 +14,7 @@ class ConfigBroker(TypedDict):
     data_port: int
     duration: int
     evict_after: int
-    peer: list[EnderecoPorta]
+    peer: List[EnderecoPorta]
 
 # Configuração do Publisher
 class ConfigPublisher(TypedDict):
@@ -23,7 +23,7 @@ class ConfigPublisher(TypedDict):
     log: str
     start_after: int
     drain: int
-    publish: list[FluxoPublicacao]
+    publish: List[FluxoPublicacao]
 
 # Configuração do Subscriber
 class ConfigSubscriber(TypedDict):
@@ -31,12 +31,12 @@ class ConfigSubscriber(TypedDict):
     broker_control: EnderecoPorta
     log: str
     duration: int
-    subscribe: list[Subscricao]
-    at: list[AcaoSubscricao]
+    subscribe: List[Subscricao]
+    at: List[AcaoSubscricao]
 
-def _ler_linhas(ficheiro: str) -> list[tuple[int, str]]:
+def _ler_linhas(ficheiro: str) -> List[Tuple[int, str]]:
     """Lê o ficheiro, removendo comentários e linhas vazias."""
-    linhas: list[tuple[int, str]] = []
+    linhas: List[Tuple[int, str]] = []
 
     with open(ficheiro, "r", encoding="utf-8") as f:
         for numero, linha in enumerate(f, start=1):
@@ -171,7 +171,7 @@ def ler_config_subscriber(
                 filtro = partes[1].split("=", 1)[1]
 
                 config["at"].append(
-                    (tempo, False, filtro, 0)
+                    (tempo, False, filtro, 1)
                 )
 
     return config

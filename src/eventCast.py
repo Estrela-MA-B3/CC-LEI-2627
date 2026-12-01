@@ -1,11 +1,12 @@
 import zlib
+from typing import Tuple
 
 MASCARA_CHECKSUM = 0x3F  # bits 5-0
 
 def calculaChecksum(dados: bytes) -> int:
     return zlib.crc32(dados) & MASCARA_CHECKSUM
 
-def interpretarEventCast(dados: bytes) -> tuple[bool, int, int, int, str, str, bool]:
+def interpretarEventCast(dados: bytes) -> Tuple[bool, int, int, int, str, str, bool]:
 
     if len(dados) < 4:
         raise ValueError("Mensagem demasiado curta")

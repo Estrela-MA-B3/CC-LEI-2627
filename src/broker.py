@@ -7,6 +7,7 @@ import eventCast
 import configParser
 import mylock
 import util
+from typing import List,Dict,Tuple,Set,Optional
 from queue import Queue
 
 # ==================================================
@@ -16,23 +17,23 @@ from queue import Queue
 class RegionNode:
     def __init__(self):
         # Subscritores de "regiao/*"
-        self.subscribers:dict[int,int] = {}  # {subscriber_id: qos}
-        self.children:dict[str,StationNode] = {}     # {estacao: StationNode}
+        self.subscribers:Dict[int,int] = {}  # {subscriber_id: qos}
+        self.children:Dict[str,StationNode] = {}     # {estacao: StationNode}
 
 class StationNode:
     def __init__(self):
         # Subscritores de "regiao/estacao/*"
-        self.subscribers:dict[int,int] = {}  # {subscriber_id: qos}
-        self.children:dict[str,TopicLeaf] = {}     # {metrica: TopicLeaf}
+        self.subscribers:Dict[int,int] = {}  # {subscriber_id: qos}
+        self.children:Dict[str,TopicLeaf] = {}     # {metrica: TopicLeaf}
 
 class TopicLeaf:
     def __init__(self, qos:int):
         # QoS definida no registo do topico
         self.qos = qos
         # Message_id -> (Lock,{subscriber_id: (timestamp)})
-        self.messages:dict[int, tuple[mylock.Lock,dict[int,float]]] = {}
+        self.messages:Dict[int, Tuple[mylock.Lock,Dict[int,float]]] = {}
         # Subscritores do topico especifico
-        self.subscribers:dict[int,int] = {}  # {subscriber_id: qos}      
+        self.subscribers:Dict[int,int] = {}  # {subscriber_id: qos}      
 
 # ==================================================
 # BROKER
@@ -51,15 +52,15 @@ class Broker:
         self.peer = config["peer"]
         # Dicionário onde vou manter os tópicos: Região -> Estação -> Métrica -> Dict(Subscribers,Qos)/Qos Publisher/Acks: Dicionario : Message_id -> (Lista de Waiting Acks)
         #Usar a presença de Message_id para verificar se a mensagem já foi enviada uma vez, isto é, se o broker já recebeu aquele message_id, ao procurar pelos subscritores a mandar, só recolhe os que tem QoS = 1 
-        self.topics:dict[str,RegionNode] = {}
+        self.topics:Dict[str,RegionNode] = {}
         # Dicionário de subscriber id -> (Endereço,{topico: portaUDP})
-        self.subscritores:dict[int,tuple[str,dict[str,int]]] = {}
+        self.subscritores:Dict[int,Tuple[str,Dict[str,int]]] = {}
         # Dicionário de publisher id -> Endereço
-        self.publishers:dict[int,set[str]] = {}
+        self.publishers:Dict[int,Set[str]] = {}
         # Tuplo com os sockets de publishers e subscritores 
-        self.sockets:tuple[dict[int,socket.socket],dict[int,socket.socket]] = ({},{})
+        self.sockets:Tuple[Dict[int,socket.socket],Dict[int,socket.socket]] = ({},{})
         # Array de mensagens de controlo para reenviar aos peers
-        self.peer_queues:list[Queue[bytearray|None]|None] = []
+        self.peer_queues:List[Queue[bytearray|None]|None] = []
 
         #ESTADO 
         self.running:threading.Event = threading.Event()
@@ -84,7 +85,7 @@ class Broker:
     def executar(self):
         tcp_thread = None 
         udp_thread = None
-        list_thread : list[threading.Thread] = list()
+        list_thread : List[threading.Thread] = list()
     
         try:
 
@@ -146,7 +147,7 @@ class Broker:
     # ==================================================
 
     # Queremos que os erros neste caso fiquem contidos dentro da thread. A thread de accept não precisa de terminar só porque um socket fechou 
-    def tratamentoSubControl(self, client_socket:socket.socket, client_address:tuple[str,int]):
+    def tratamentoSubControl(self, client_socket:socket.socket, client_address:Tuple[str,int]):
         id = -1
         tipo = 0
         try:
@@ -219,7 +220,7 @@ class Broker:
     # ==================================================
 
     #Exceção gerada no tratamento deve ficar contida no tratamento. O Socket não deve ser interrompido porque o tratamento de uma mensagem falhou.
-    def tratamentoEventCast(self, mensagem:bytes, addr:tuple[str,int]):
+    def tratamentoEventCast(self, mensagem:bytes, addr:Tuple[str,int]):
         try: 
             ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
         except Exception:
@@ -291,27 +292,27 @@ class Broker:
                         ack_dic[1].pop(id_sub,None)
                 else: self.enviaPublicacao(sub_dic[id_sub],mensagem) 
         
-    def enviaPublicacao(self,endereco:tuple[str,int],mensagem:bytes):
+    def enviaPublicacao(self,endereco:Tuple[str,int],mensagem:bytes):
         try:
             self.data_socket.sendto(mensagem,endereco)
         except OSError:
             return
 
-    def enviaACKEventCast(self,message_id:int, addr:tuple[str,int]):
+    def enviaACKEventCast(self,message_id:int, addr:Tuple[str,int]):
         ack_message = eventCast.constroiAckMessage(message_id,self.id,"")
         try:
             self.data_socket.sendto(ack_message,addr)
         except OSError as e:
             return
 
-    def enviaFREventCast(self,message_id:int, addr:tuple[str,int]):
+    def enviaFREventCast(self,message_id:int, addr:Tuple[str,int]):
         ack_message = eventCast.controiFastRetransmitMessage(message_id,self.id,"")
         try:
             self.data_socket.sendto(ack_message,addr)
         except OSError as e:
             return
 
-    def fastRetransmit(self, message_id: int, topico: str, identificador: int, addr:tuple[str,int]):
+    def fastRetransmit(self, message_id: int, topico: str, identificador: int, addr:Tuple[str,int]):
         partes = topico.split("/")
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):
                                 return None
@@ -342,7 +343,7 @@ class Broker:
     # CONEXÕES COM PEERS 
     # ==================================================
 
-    def conexaoPeerEventCast(self,peer:tuple[str, int],index: int):
+    def conexaoPeerEventCast(self,peer:Tuple[str, int],index: int):
         with self.pqLock.read:
             fila = self.peer_queues[index]
         if fila is None: return
@@ -476,7 +477,7 @@ class Broker:
         with self.subscritoresLock.write:
             self.subscritores[subscriber_id][1].pop(topico,None)
         #Remove a subscrição de todos os peers do broker
-        mensagem = subControl.controiMessage(False,False,False,True,False,0,subscriber_id,topico,0)
+        mensagem = subControl.controiMessage(False,False,False,True,False,1,subscriber_id,topico,0)
         with self.pqLock.read:
             for lista in self.peer_queues:
                 if lista is not None: lista.put(bytearray(mensagem)) 
@@ -516,7 +517,7 @@ class Broker:
     # PESQUISA DE DESTINATARIOS
     # ==================================================
 
-    def obterDestinatarios(self, topico:str, message_id:int)->tuple[dict[int,tuple[str,int]] | None,  tuple[mylock.Lock ,dict[int, float]] | None]:
+    def obterDestinatarios(self, topico:str, message_id:int)->Tuple[Optional[Dict[int,Tuple[str,int]]], Optional[Tuple[mylock.Lock ,Dict[int, float]]]]:
         partes = topico.split("/")
         
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):
@@ -545,13 +546,13 @@ class Broker:
     
             publication_qos = metric_node.qos
     
-            nodes : list[list[tuple[int,int]]] = [
+            nodes : List[List[Tuple[int,int]]] = [
                 list(region_node.subscribers.items()),
                 list(station_node.subscribers.items()),
                 list(metric_node.subscribers.items())
             ] 
 
-        lista : list[tuple[tuple[int,tuple[str,int]],int]] = list()
+        lista : List[Tuple[Tuple[int,Tuple[str,int]],int]] = list()
 
         with self.subscritoresLock.read:
             filtro = f"{regiao}/*"
@@ -582,7 +583,7 @@ class Broker:
                 metric_node.messages[message_id]=ack_dic
 
         # Acumular subscritores encontrados, eliminar duplicados e definir QoS em uso
-        matching_subscribers:dict[int,tuple[tuple[str,int],int]] = {}
+        matching_subscribers:Dict[int,Tuple[Tuple[str,int],int]] = {}
 
         for sub,subscription_qos in lista:
             qos_atual = matching_subscribers.get(sub[0],((0,0),0))[1]
@@ -591,7 +592,7 @@ class Broker:
             elif publication_qos == 2 and qos_atual == 1 and subscription_qos == 2:
                 matching_subscribers[sub[0]] = (sub[1],subscription_qos)
 
-        resultado : dict[int,tuple[str,int]] = {k: v[0] for k, v in matching_subscribers.items() if v[1] == 1} if metrica_registada else {k: v[0] for k, v in matching_subscribers.items()}
+        resultado : Dict[int,Tuple[str,int]] = {k: v[0] for k, v in matching_subscribers.items() if v[1] == 1} if metrica_registada else {k: v[0] for k, v in matching_subscribers.items()}
         
 
         return resultado, ack_dic

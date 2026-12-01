@@ -4,6 +4,7 @@ import time
 import util
 import eventCast
 import subControl
+from typing import List,Dict,Tuple,Set
 import configParser
 import mylock
 
@@ -18,14 +19,14 @@ class Subscriber:
         self.id:int = config["id"]
         self.inicio = 0.0
         #Vamos assumir que é (ip,porta)
-        self.broker_control: tuple[str, int] = config["broker_control"]
+        self.broker_control: Tuple[str, int] = config["broker_control"]
         self.log:str = config["log"]
         self.duration: int = config["duration"]
         #Vamos assumir que subscribe é uma lista de (filtro, QoS)
-        self.subscribe : list[tuple[str, int]] = config["subscribe"]
+        self.subscribe : List[Tuple[str, int]] = config["subscribe"]
         #Vamos assumir que é uma lista de (tempo,True=subscribe ou false=unsubscribe (1 ou 0), topico, qos (apenas usado no True)) neste momento não dividimos mas depois pode ser dividido
-        self.actions: list[tuple[int, bool, str, int]] = config["at"]
-        self.messages:dict[str,dict[str,dict[str,tuple[mylock.Lock,set[int]]]]] = {}
+        self.actions: List[Tuple[int, bool, str, int]] = config["at"]
+        self.messages:Dict[str,Dict[str,Dict[str,Tuple[mylock.Lock,Set[int]]]]] = {}
         #ESTADO
         self.running:threading.Event = threading.Event()
         #SOCKET
@@ -42,7 +43,7 @@ class Subscriber:
     # ==================================================
 
     def executar(self):
-            thread_list:list[threading.Thread] = []
+            thread_list:List[threading.Thread] = []
             self.inicio = time.monotonic()
             try:                
                 self.control_socket.connect(self.broker_control)
@@ -121,7 +122,7 @@ class Subscriber:
     # RECEBE UMA MENSAGEM COM METRICA E FAZ O TRATAMENTO 
     # ===================================================
 
-    def tratamentoEventCast(self,mensagem:bytes,addr:tuple[str,int],data_socket:socket.socket):
+    def tratamentoEventCast(self,mensagem:bytes,addr:Tuple[str,int],data_socket:socket.socket):
         try:
             ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
             if valida:
