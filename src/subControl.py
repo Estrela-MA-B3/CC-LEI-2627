@@ -54,8 +54,8 @@ def interpretar_SubControl(dados: bytearray) -> Tuple[int, bool, bool, bool, boo
         topico
     )
 
-def constroiAckMessage(identificador: int, portaUDP: int) -> bytes:
-    return controiMessage(
+def constroiUDPMessage(identificador: int, portaUDP: int) -> bytes:
+    return constroiMessage(
         udp=False,
         ps=False,
         rs=True,
@@ -67,7 +67,20 @@ def constroiAckMessage(identificador: int, portaUDP: int) -> bytes:
         porta=portaUDP
     )
 
-def controiMessage(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: int,topico: str,porta: int) -> bytes:
+def constroiTOMessage(ps: bool, identificador: int) -> bytes:
+    return constroiMessage(
+            udp=False,
+            ps=ps,
+            rs=False,
+            cs=False,
+            to=True,
+            qos=1,
+            id=identificador,
+            topico="",
+            porta=0
+        )
+
+def constroiMessageBA(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: int,topico: str,porta: int) -> bytearray:
     
     # Construir o byte de flags
     flags = (
@@ -107,7 +120,20 @@ def controiMessage(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: in
     # Atualizar primeiro byte com o tamanho total
     mensagem[0] = tamanhoTotal
 
-    return bytes(mensagem)
+    return mensagem
+
+def constroiMessage(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: int,topico: str,porta: int) -> bytes:  
+    return bytes(constroiMessageBA(
+                udp=udp,
+                ps=ps,
+                rs=rs,
+                cs=cs,
+                to=to,
+                qos=qos,
+                id=id,
+                topico=topico,
+                porta=porta
+            ))
 
 def recebeMensagemSubControl(client_socket: socket.socket) -> bytearray:
     resultado = bytearray()
@@ -130,22 +156,21 @@ def recebeMensagemSubControl(client_socket: socket.socket) -> bytearray:
         raise
     return resultado
 
-def alteraPorta(mensagem: bytearray, nova_porta: int) -> bytes:
-    # Extrair o byte de flags
-    flags = mensagem[1]
+def alteraPorta (mensagem: bytearray, porta: int) -> bytearray:
 
-    # Verificar se rs=True e ps=False
-    rs = (flags >> 5) & 1
-    ps = (flags >> 6) & 1
+    # Criar cópia para não alterar a mensagem original
+    novaMensagem = bytearray(mensagem)
 
+    flags = novaMensagem[1]
+
+    # QoS = 1 -> limpar apenas o bit 2 (preserva o bit 'to' no bit 3)
+    novaMensagem[1] = flags & 0b11111011
+
+    rs = bool(flags & (1 << 5))
+    ps = bool(flags & (1 << 6))
+
+    # Substituir a porta, caso esteja presente (rs=True e ps=False)
     if rs and not ps:
-        # Copiar a mensagem para um bytearray
-        nova_mensagem = bytearray(mensagem)
+        novaMensagem[3:5] = (porta & 0xFFFF).to_bytes(2, byteorder="big")
 
-        # Substituir os 2 bytes da porta (bytes 3 e 4)
-        nova_mensagem[3:5] = nova_porta.to_bytes(2, byteorder="big")
-
-        return bytes(nova_mensagem)
-
-    # Se não existir campo porta, devolver a mensagem original
-    return bytes(mensagem)
+    return novaMensagem

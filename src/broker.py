@@ -60,8 +60,8 @@ class Broker:
         # Tuplo com os sockets de publishers e subscritores 
         self.sockets:Tuple[Dict[int,socket.socket],Dict[int,socket.socket]] = ({},{})
         # Array de mensagens de controlo para reenviar aos peers
-        self.peer_queues:List[Queue[bytearray|None]|None] = []
-
+        self.peer_queues:Dict[str,Queue[bytearray|None]] = {}
+        
         #ESTADO 
         self.running:threading.Event = threading.Event()
 
@@ -96,8 +96,9 @@ class Broker:
             tcp_thread = threading.Thread(target=self.cicloTCP,daemon=True)
             udp_thread = threading.Thread(target=self.cicloUDP,args=(self.data_socket,self.running),daemon=True)
             
-            for i in range(0,len(self.peer)):
-                thread = threading.Thread(target=self.conexaoPeerEventCast,args=(self.peer[i],i),daemon=True)
+            for endPorta in self.peer:
+                self.peer_queues[endPorta[0]] = Queue()
+                thread = threading.Thread(target=self.conexaoPeerEventCast,args=(endPorta,),daemon=True)
                 list_thread.append(thread)
                 thread.start()
 
@@ -114,8 +115,8 @@ class Broker:
         finally:
             self.running.set()
             with self.pqLock.read:
-                for lista in self.peer_queues:
-                    if lista is not None: lista.put(None)
+                for lista in self.peer_queues.values():
+                    if lista: lista.put(None)
             util.fechar(self.control_socket)
             util.fechar(self.data_socket)
             self.fecha_sockets()
@@ -148,7 +149,7 @@ class Broker:
 
     # Queremos que os erros neste caso fiquem contidos dentro da thread. A thread de accept não precisa de terminar só porque um socket fechou 
     def tratamentoSubControl(self, client_socket:socket.socket, client_address:Tuple[str,int]):
-        id = -1
+        id = 0
         tipo = 0
         try:
             buffer = subControl.recebeMensagemSubControl(client_socket)
@@ -159,17 +160,13 @@ class Broker:
                 self.sockets[tipo][id] = client_socket
             while not self.running.is_set():
                 if (rs and topico):
-                    if (ps): self.registoPub(identificador,topico,QoS)
-                    else: 
-                        self.subscricaoSub(identificador,topico,QoS,porta,client_address[0])
-                        with self.pqLock.read:
-                            for lista in self.peer_queues:
-                                if lista is not None: lista.put(buffer)
-
+                    if (ps): self.registoPub(identificador,topico,QoS,client_address[0])
+                    else: self.subscricaoSub(identificador,topico,QoS,porta,client_address[0])
                 elif (cs): 
-                    self.cancelarSubscricao(identificador,topico)
+                    if (ps): self.cancelaPublicacao(identificador,topico,client_address[0])
+                    else: self.cancelarSubscricao(identificador,topico,client_address[0])
                 elif (to): 
-                    self.terminacaoOrdenada(ps,identificador)
+                    self.terminacaoOrdenada(ps,identificador,client_address[0])
                     break
                 # So enviamos uma mensagem se estiver a pedir a porta UDP ou se for uma subscricao para comunicar o qos
                 if (udp): self.mensagemSubControl(client_socket,self.id)
@@ -183,7 +180,7 @@ class Broker:
         except Exception:
             pass
         finally:
-            if id == -1: 
+            if id == 0: 
                 util.fechar(client_socket)
             else:
                 with self.socketsLock.write:
@@ -192,22 +189,22 @@ class Broker:
 
     def mensagemSubControl(self, client_socket:socket.socket,identificador:int):
         try:
-            ack_message = subControl.constroiAckMessage(identificador,self.data_port)
-            client_socket.sendall(ack_message)
+            udp_message = subControl.constroiUDPMessage(identificador,self.data_port)
+            client_socket.sendall(udp_message)
         except OSError as e:
             raise e
 
     # ==================================================
-    # FUNÇÃO DE CICLO DOS SOCKETS - EVENTCAST (UDP)
+    # FUNÇÃO DE CICLO DOS SOCKETS - MAIN EVENTCAST (UDP)
     # ==================================================
 
     def cicloUDP(self,data_socket : socket.socket, evento : threading.Event):
         data_socket.settimeout(1.0)
-        while not evento.is_set():
+        while not self.running.is_set() and not evento.is_set():
             try:
                 mensagem, addr = data_socket.recvfrom(1024)
     
-                thread = threading.Thread(target=self.tratamentoEventCast,args=(mensagem, addr))
+                thread = threading.Thread(target=self.tratamentoEventCast,args=(mensagem, addr,data_socket))
                 thread.start()
             
             except socket.timeout:
@@ -219,36 +216,81 @@ class Broker:
     # TRATAMENTO DE UMA MENSAGEM RECEBIDA - EVENTCAST
     # ==================================================
 
-    #Exceção gerada no tratamento deve ficar contida no tratamento. O Socket não deve ser interrompido porque o tratamento de uma mensagem falhou.
-    def tratamentoEventCast(self, mensagem:bytes, addr:Tuple[str,int]):
+    def tratamentoEventCast(self, mensagem:bytes, addr:Tuple[str,int],data_socket:socket.socket):
         try: 
             ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
         except Exception:
             return
-        
-        # Estamos a receber um ACK de um subscritor tem de ter o message_id, identificador e topico, neste caso, metrica = null
-        if valida:
-            if ack:
+        if ack:
+            if valida:
                 #qos é usado como flag de auxílio que indica se é um ack normal ou se é um fastRetransmit 
-                if qos:
-                    self.registaAckEventCast(message_id,topico,identificador)
+                if qos==1:
+                    self.registaAckEventCast(message_id,topico,identificador,addr[0])
                 # Assumir que temos acesso à metrica porque está guardada na estrutura de dados
-                else: 
-                    self.fastRetransmit(message_id,topico,identificador,addr)
-
-            # Estamos a receber uma nova métrica de um publisher. Neste caso o identificador é o do publisher que acaba por ser também inutil
-            else:
-                thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr))
+                elif qos==2: 
+                    self.fastRetransmit(message_id,topico,identificador,addr,data_socket)
+        else:
+            if valida:
+                thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,topico))
                 thread_ack.start()
-                self.cicloEnvioPublicao(mensagem,topico,message_id)
+                self.cicloEnvioPublicao(mensagem,topico,message_id,addr[0])
                 thread_ack.join()
-        else: 
-            if not ack:
-                thread_fr = threading.Thread(target=self.enviaFREventCast,args=(message_id,addr))
-                thread_fr.start()
-                thread_fr.join()
+            else:
+                self.enviaFREventCast(message_id,addr,data_socket,topico)
+ 
+    def enviaACKEventCast(self,message_id:int, addr:Tuple[str,int],data_socket:socket.socket,topico:str):
+        ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
+        self.enviaPublicacao(addr,ack_message,data_socket)
 
-    def registaAckEventCast(self,message_id:int,topico:str,identificador:int):
+    def enviaFREventCast(self,message_id:int, addr:Tuple[str,int],data_socket:socket.socket,topico:str):
+        fr_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,topico)
+        self.enviaPublicacao(addr,fr_message,data_socket)
+
+    def cicloEnvioPublicao(self, mensagem:bytes, topico: str, message_id:int, endIP:str):
+        #Operação com Lock para ver quem são os destinatários a enviar!
+        sub_dic, ack_dic = self.obterDestinatarios(topico,message_id)
+        if sub_dic is None or ack_dic is None: return
+
+        data_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        data_socket.bind((self.bind,0))
+        evento = threading.Event()
+        ack_thread = threading.Thread(target=self.cicloUDP,args=(data_socket,evento))
+        ack_thread.start()
+
+        for id_sub,endereco in sub_dic.items():
+            with ack_dic[0].write:
+                ack_dic[1][id_sub] = time.monotonic()
+            self.enviaPublicacao(endereco,mensagem,data_socket)
+        
+        while not self.running.wait(1) and not evento.is_set():
+            with ack_dic[0].read:
+                lista = list(ack_dic[1].items())
+            if not lista: break
+            for id_sub, tempo in lista:
+                evicted = False
+                # Verifica se está no momento de fazer evict 
+                if time.monotonic() - tempo > self.evict_after:
+                    thread = threading.Thread(target=self.terminacaoOrdenada,args=(False, id_sub, ""))
+                    thread.start()
+                    evicted=True
+                #Verifica se ele foi terminado por completo
+                else: 
+                    with self.subscritoresLock.read:
+                        if (id_sub not in self.subscritores):
+                            evicted = True
+                # Caso um dos testes anteriores seja positivo não é feita nova retransmissão                   
+                if evicted:
+                    with ack_dic[0].write:
+                        ack_dic[1].pop(id_sub,None)
+                else: self.enviaPublicacao(sub_dic[id_sub],mensagem,data_socket)
+        evento.set()
+        ack_thread.join()
+        data_socket.close()
+
+    def registaAckEventCast(self,message_id:int,topico:str,identificador:int,endIP:str):
+        with self.pqLock.read:
+            if endIP in self.peer_queues: identificador = - identificador
         ack_dic = None
         partes = topico.split("/")
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):return
@@ -261,58 +303,8 @@ class Broker:
         if ack_dic is not None: 
             with ack_dic[0].write:
                 ack_dic[1].pop(identificador, None)
-        
-    def cicloEnvioPublicao(self, mensagem:bytes, topico: str, message_id:int):
-        #Operação com Lock para ver quem são os destinatários a enviar!
-        sub_dic, ack_dic = self.obterDestinatarios(topico,message_id)
-        if sub_dic is None or ack_dic is None: return
-        for id_sub,endereco in sub_dic.items():
-            with ack_dic[0].write:
-                ack_dic[1][id_sub] = time.monotonic()
-            self.enviaPublicacao(endereco,mensagem)
-        while not self.running.wait(1):
-            with ack_dic[0].read:
-                lista = list(ack_dic[1].items())
-            if not lista: break
-            for id_sub, tempo in lista:
-                evicted = False
-                # Verifica se está no momento de fazer evict 
-                if time.monotonic() - tempo > self.evict_after:
-                    thread = threading.Thread(target=self.terminacaoOrdenada,args=(False, id_sub))
-                    thread.start()
-                    evicted=True
-                #Verifica se ele foi terminado por completo
-                else: 
-                    with self.subscritoresLock.read:
-                        if (id_sub not in self.subscritores):
-                            evicted = True
-                # Caso um dos testes anteriores seja positivo não é feita nova retransmissão                   
-                if evicted:
-                    with ack_dic[0].write:
-                        ack_dic[1].pop(id_sub,None)
-                else: self.enviaPublicacao(sub_dic[id_sub],mensagem) 
-        
-    def enviaPublicacao(self,endereco:Tuple[str,int],mensagem:bytes):
-        try:
-            self.data_socket.sendto(mensagem,endereco)
-        except OSError:
-            return
-
-    def enviaACKEventCast(self,message_id:int, addr:Tuple[str,int]):
-        ack_message = eventCast.constroiAckMessage(message_id,self.id,"")
-        try:
-            self.data_socket.sendto(ack_message,addr)
-        except OSError as e:
-            return
-
-    def enviaFREventCast(self,message_id:int, addr:Tuple[str,int]):
-        ack_message = eventCast.controiFastRetransmitMessage(message_id,self.id,"")
-        try:
-            self.data_socket.sendto(ack_message,addr)
-        except OSError as e:
-            return
-
-    def fastRetransmit(self, message_id: int, topico: str, identificador: int, addr:Tuple[str,int]):
+               
+    def fastRetransmit(self, message_id: int, topico: str, identificador: int, addr:Tuple[str,int],data_socket:socket.socket):
         partes = topico.split("/")
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):
                                 return None
@@ -337,59 +329,55 @@ class Broker:
         message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"")
         with ack_dic[0].read:
             if identificador in ack_dic[1]:
-                self.enviaPublicacao(addr,message)
+                self.enviaPublicacao(addr,message,data_socket)
 
     # ==================================================
     # CONEXÕES COM PEERS 
     # ==================================================
 
-    def conexaoPeerEventCast(self,peer:Tuple[str, int],index: int):
+    def conexaoPeerEventCast(self, peer: Tuple[str, int]):
         with self.pqLock.read:
-            fila = self.peer_queues[index]
+            fila = self.peer_queues.get(peer[0],None)
         if fila is None: return
         control_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         control_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-        control_socket.connect(peer)
-        data_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-        data_socket.bind((self.bind, 0))
-        data_port = data_socket.getsockname()[1]
-        evento = threading.Event()
-        udp_thread = threading.Thread(target=self.cicloUDP,args=(data_socket,evento),daemon=True)
-        udp_thread.start()
         try:
-            while not self.running.is_set() and not evento.is_set():
+            time.sleep(3)
+            control_socket.connect(peer)
+            while not self.running.is_set():
                 mensagem = fila.get()
                 if mensagem is None: break
-                message = subControl.alteraPorta(mensagem, data_port)
+                message = subControl.alteraPorta(mensagem, self.data_port)
                 control_socket.sendall(message)
+            message = subControl.constroiTOMessage(True,self.id)
+            control_socket.sendall(message)
         except Exception:
             pass
         finally:
-            evento.set()
             with self.pqLock.write:
-                self.peer_queues[index] = None
+                self.peer_queues.pop(peer[0],None)
             control_socket.close()
-            udp_thread.join()
-            data_socket.close()
                 
     # ==================================================
     # REGISTO DE PUBLICACAO / TOPICO
     # ==================================================
 
-    def registoPub(self,publisher_id:int, topico:str, qos:int):
+    def registoPub(self,publisher_id:int, topico:str, qos:int, endIP: str):
         partes = topico.split("/")
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):
             return 
         
         regiao, estacao, metrica = partes
-
+        if endIP in self.peer_queues: publisher_id = -publisher_id
+        
         # Insere na arvore todas as estruturas que é preciso criar 
         with self.topicLock.write:
-                node = self.topics.setdefault(regiao, RegionNode()).children.setdefault(estacao, StationNode()).children.setdefault(metrica, TopicLeaf(qos))
+                node = self.topics.setdefault(regiao, RegionNode()).children.setdefault(estacao, StationNode()).children.setdefault(metrica, TopicLeaf(0))
+                if node.qos != 0: return
                 node.qos = qos
+                pub_message = subControl.constroiMessageBA(False,True,True,False,False,qos,self.id,topico,self.data_port)
+                self.floodPeers(pub_message,endIP)
             
-        
         with self.publishersLock.write:
             self.publishers.setdefault(publisher_id, set()).add(topico)
 
@@ -403,23 +391,38 @@ class Broker:
         # Subscrição com formato inválido 
         if len(partes) < 2 or len(partes)>3:
             return 
+        
+        with self.pqLock.read:
+            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
 
         # Faz a subscrição
         if len(partes) == 2 and partes[1] == "*":
             #regiao/*
             with self.topicLock.write:
                 self.topics.setdefault(partes[0], RegionNode()).subscribers[subscriber_id] = qos
+                if (len(self.topics[partes[0]].subscribers) == 1):
+                    sub_message = subControl.constroiMessageBA(False,False,True,False,False,1,self.id,topico,self.data_port)
+                    self.floodPeers(sub_message,endIP)
 
         elif len(partes) == 3:
             if partes[2] == "*":
                 #regiao/estacao/*
                 with self.topicLock.write:
                     self.topics.setdefault(partes[0], RegionNode()).children.setdefault(partes[1],StationNode()).subscribers[subscriber_id] = qos
+                    if (len(self.topics[partes[0]].children[partes[1]].subscribers) == 1):
+                        sub_message = subControl.constroiMessageBA(False,False,True,False,False,1,self.id,topico,self.data_port)
+                        self.floodPeers(sub_message,endIP)
+
+
             else:
                 #regiao/estacao/metrica
                 with self.topicLock.write:
                     self.topics.setdefault(partes[0], RegionNode()).children.setdefault(partes[1],StationNode()).children.setdefault(partes[2],TopicLeaf(0)).subscribers[subscriber_id] = qos
-        #Não respeita uma das três estrtuturas disponíveis
+                    if (len(self.topics[partes[0]].children[partes[1]].children[partes[2]].subscribers) == 1):
+                        sub_message = subControl.constroiMessageBA(False,False,True,False,False,1,self.id,topico,self.data_port)
+                        self.floodPeers(sub_message,endIP)
+        
+        #Não respeita uma das três estruturas disponíveis
         else: return
 
         with self.subscritoresLock.write:
@@ -431,84 +434,134 @@ class Broker:
     # CANCELAMENTO DE SUBSCRICAO
     # ==================================================
 
-    def cancelarSubscricao(self, subscriber_id:int, topico:str):
+    def cancelaPublicacao(self, subscriber_id: int, topico: str, endIP: str):
+        with self.pqLock.read:
+            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
+        #Vai buscar todos os topicos registados
+        with self.publishersLock.write:
+            topicos = self.publishers.get(subscriber_id,None)
+            if topicos is None or topico not in topicos: return
+            topicos.remove(topico)
+        #Atualiza a árvore de topicos para indicar que não tem mais um qos registado para aquele topico e informa os peers
+        with self.topicLock.write:
+            for topico in topicos:
+                for regiao,estacao,metrica in topico.split("/"):
+                    self.topics[regiao].children[estacao].children[metrica].qos = 0
+            if (endIP!=""):
+                cancelaPub_message = subControl.constroiMessageBA(False,True,False,True,False,1,self.id,topico,self.data_port)
+                self.floodPeers(cancelaPub_message,endIP)
+
+    # ==================================================
+    # CANCELAMENTO DE SUBSCRICAO
+    # ==================================================
+
+    def cancelarSubscricao(self, subscriber_id:int, topico:str, endIP:str):
         partes = topico.split("/")
 
         # Subscrição com formato inválido 
         if len(partes) < 2 or len(partes) > 3 or "*" in partes[:-1]:
             return
-        with self.topicLock.read:
-            region_node = self.topics.get(partes[0])
 
+        #Se for um peer devemos utilizar o negativo do id para não fazer conflito
+        with self.pqLock.read:
+            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
+
+        with self.topicLock.read:
+            region_node = self.topics.get(partes[0],None)
             if region_node is None:
                 return 
     
             # Cancelar regiao/*
             if len(partes) == 2:
                 if partes[1] == "*":
-                    node = region_node
-                else: return 
-    
+                    if (region_node.subscribers.pop(subscriber_id,None) is None): return
+                    if (len(region_node.subscribers) == 0):
+                        mensagem = subControl.constroiMessageBA(False,False,False,True,False,1,self.id,topico,self.data_port)
+                        self.floodPeers(mensagem,endIP)
+                        if (len(region_node.children)==0): 
+                            self.topics.pop(partes[0],None)
+                #Algo do tipo regiao/smth não é valido
+                else:
+                    return 
+
             else:
-                station_node = region_node.children.get(partes[1])
-    
+                station_node = region_node.children.get(partes[1],None)
                 if station_node is None:
                     return 
-    
                 # Cancelar regiao/estacao/* 
                 if partes[2] == "*":
-                    node = station_node
-    
+                    if (station_node.subscribers.pop(subscriber_id,None) is None): return
+                    if (len(station_node.subscribers)==0):
+                            mensagem = subControl.constroiMessageBA(False,False,False,True,False,1,self.id,topico,self.data_port)
+                            self.floodPeers(mensagem,endIP)
+                            if (len(station_node.children) == 0):
+                                region_node.children.pop(partes[1],None)
+                                if (len(region_node.subscribers) == 0 and len(region_node.children)==0):
+                                    self.topics.pop(partes[0],None)
+                            
+                
                 else:
-                    # Cancelar topico especifico 
-                    node = station_node.children.get(partes[2])
-    
-                    if node is None:
-                        return 
-    
-            if subscriber_id not in node.subscribers:
-                return 
-
-        #Retira Subscrição da Árvore de Subscrições
-        with self.topicLock.write:
-            node.subscribers.pop(subscriber_id,None)
+                    metric_node = station_node.children.get(partes[2],None)
+                    if metric_node is None:
+                        return
+                    # Cancelar regiao/estacao/metrica
+                    if (metric_node.subscribers.pop(subscriber_id,None) is None): return
+                    #Testa se não tem mais subscritores
+                    if (len(metric_node.subscribers)==0):
+                        mensagem = subControl.constroiMessageBA(False,False,False,True,False,1,self.id,topico,self.data_port)
+                        self.floodPeers(mensagem,endIP)
+                        #Testa se não é um tópico registado para além de não ter subscritores 
+                        if (metric_node.qos == 0):
+                            station_node.children.pop(partes[2],None)
+                            if (len(station_node.subscribers)==0 and len(station_node.children) == 0):
+                                region_node.children.pop(partes[1],None)
+                                if (len(region_node.subscribers) == 0 and len(region_node.children)==0):
+                                    self.topics.pop(partes[0],None)
 
         #Remove a subscricao do dicionario de portas do subscritor
         with self.subscritoresLock.write:
             self.subscritores[subscriber_id][1].pop(topico,None)
-        #Remove a subscrição de todos os peers do broker
-        mensagem = subControl.controiMessage(False,False,False,True,False,1,subscriber_id,topico,0)
-        with self.pqLock.read:
-            for lista in self.peer_queues:
-                if lista is not None: lista.put(bytearray(mensagem)) 
 
     # ==================================================
     # TERMINACAO ORDENADA
     # ==================================================
 
-    def terminacaoOrdenada(self, ps:bool, identificador:int):
-    
+    def terminacaoOrdenada(self, ps:bool, identificador:int, endIP: str):
+        broker = True if endIP in self.peer_queues else False
         # Caso seja um PUBLISHER
-        if ps:
+        if ps or broker:
+            #Vai buscar todos os topicos registados
+            with self.publishersLock.read:
+                topicos = list(self.publishers.get(identificador,[]))
+            #Cancela todos os registos de publicação
+            for topico in topicos:
+                self.cancelaPublicacao(identificador,topico,endIP)
+            #Define o id do broker para a remoção final 
+            if (broker):
+                identificador = -identificador
+            #Remove o publisher
             with self.publishersLock.write:
-                topicos = self.publishers.pop(identificador,[])
-
+                self.publishers.pop(identificador,None)
+            #Remove e fecha o socket para os publishers
             with self.socketsLock.write:
                 socket = self.sockets[0].pop(identificador,None)
                 if socket is not None: util.fechar(socket)
     
         # Caso seja um SUBSCRIBER
-        else:
+        if not ps or broker:
             with self.subscritoresLock.write:
                 tuplo = self.subscritores.get(identificador,None)
                 topicos = list(tuplo[1].keys()) if tuplo is not None else []
-    
+            #Cancela todas as subscrições
             for topico in topicos:
-                self.cancelarSubscricao(identificador,topico)
-
+                self.cancelarSubscricao(identificador,topico,endIP)
+            #Define o id do broker para a remoção final
+            if (broker):
+                identificador = -identificador
+            #Remove subscritor 
             with self.subscritoresLock.write:
                 self.subscritores.pop(identificador,None)
-
+            #Remove o socket e fecha para os subscribers
             with self.socketsLock.write:
                 socket = self.sockets[1].pop(identificador,None)
                 if socket is not None: util.fechar(socket)
@@ -608,4 +661,21 @@ class Broker:
             for s in self.sockets[1].values():
                 util.fechar(s)
 
-  
+    # ==================================================
+    # ENVIA PUBLICAÇÃO - EVENTCAST
+    # ==================================================
+
+    def enviaPublicacao(self,endereco:Tuple[str,int],mensagem:bytes,data_socket:socket.socket):
+        try:
+            data_socket.sendto(mensagem,endereco)
+        except OSError:
+            return
+
+    # ==================================================
+    # COLOCA AS MENSAGENS NAS QUEUES DOS PEERS
+    # ==================================================
+
+    def floodPeers(self, mensagem: bytearray, endIP: str):
+        with self.pqLock.read:
+            for ip,lista in self.peer_queues.items():
+                if lista and ip != endIP: lista.put(mensagem)

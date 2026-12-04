@@ -44,53 +44,65 @@ class Publisher:
     def executar(self):
         thread_list: List[threading.Thread] = []
         try:
-            #Enviar a primeira mensagem com EstablishConnection para receber o id
             self.control_socket.connect(self.broker_control)
             self.inicio = time.monotonic()
-            mensagem = subControl.controiMessage(True,True,True,False,False,self.publish[0][1],self.id,self.publish[0][0],0)
+            #Enviar a primeira mensagem com registo da publicação e um pedido da porta UDP do broker
+            mensagem = subControl.constroiMessage(True,True,True,False,False,self.publish[0][1],self.id,self.publish[0][0],0)
             self.control_socket.sendall(mensagem)
             resposta = subControl.recebeMensagemSubControl(self.control_socket)
             tamanhoTotal, es, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(resposta)
             self.broker_data = (self.broker_data[0],porta)
-            thread = threading.Thread(target=self.cicloUDP,args=(self.publish[0][0],self.publish[0][1],self.publish[0][2],self.publish[0][3]))
+            #Inicia o ciclo de publicação com o registoPub a False
+            thread = threading.Thread(target=self.cicloPublicacao,args=(self.publish[0][0],self.publish[0][1],self.publish[0][2],self.publish[0][3],False))
             thread.start()
             thread_list.append(thread)
-            self.runningTCP -=1
-            #Enviar caso tenha mais registo de publicacao para fazer envia uma de cada vez, sinalizando qual a última atraves do valor de close
+            #Inicia os restantes ciclos de publicação com o registoPub a True
             for i in range(1,len(self.publish)): 
-                thread = threading.Thread(target=self.cicloPublicacao,args=(self.publish[i][0],self.publish[i][1],self.publish[i][2],self.publish[i][3]))
+                thread = threading.Thread(target=self.cicloPublicacao,args=(self.publish[i][0],self.publish[i][1],self.publish[i][2],self.publish[i][3],True))
                 thread.start()
                 thread_list.append(thread)
-
+            #Espera que todos os ciclos de publicação terminem o que vai fazer com que runningTCP == 0
             while (True):
                 with self.runningTCPLock.read:
                     if self.runningTCP <=0: break
                 time.sleep(1)
-            util.fechar(self.control_socket)
+            #Envia uma mensagem de terminação ordenada ao broker que limpa todos os registos que ainda estavam por limpar
+            to_message = subControl.constroiTOMessage(True,self.id)
+            with self.control_socketLock.write:
+                self.control_socket.sendall(to_message)
 
         except Exception as e:
             print(f"Erro: {e}")
         
         finally:
-            if self.runningTCP>0: util.fechar(self.control_socket)
-            else: 
-                for thread in thread_list:
-                    thread.join()
+            for thread in thread_list:
+                thread.join()
+            util.fechar(self.control_socket)
 
     # ==================================================
     # FUNCAO DE THREAD - FAZ SUBSCRICAO/CICLO_UDP
     # ==================================================
 
-    def cicloPublicacao(self,topico:str,qos:int,count:int,rate:int):
+    def cicloPublicacao(self,topico:str,qos:int,count:int,rate:int,registaPub:bool):
         try:
-            mensagem = subControl.controiMessage(False,True,True,False,False,qos,self.id,topico,0)
+            if registaPub:
+                #Manda a mensagem de registo de publicação
+                mensagem = subControl.constroiMessage(False,True,True,False,False,qos,self.id,topico,0)
+                with self.control_socketLock.write:
+                    self.control_socket.sendall(mensagem)
+            #Inicia o ciclo de envios
+            self.cicloUDP(topico,qos,count,rate)
+            #Envia a mensagem de final do envio da publicação
+            mensagem = subControl.constroiMessage(False,True,False,True,False,qos,self.id,topico,0)
             with self.control_socketLock.write:
                 self.control_socket.sendall(mensagem)
+            
+        except OSError:
+            return
+        
+        finally:
             with self.runningTCPLock.write:
                 self.runningTCP -=1
-            self.cicloUDP(topico,qos,count,rate)
-        except OSError:
-            raise
 
     # ==========================================================
     # CICLO_UDP - RESPONSAVEL POR ENVIAR METRICAS COM THREADS
@@ -110,27 +122,28 @@ class Publisher:
             time.sleep(max(self.start_after-time.monotonic()+self.inicio,0))
             thread_ack = threading.Thread(target=self.recebeAcks,args=(acks,data_socket,acks_lock,parar,qos,topico))
             thread_ack.start()
-            while (count>0):
+            while (count>0 and not parar.is_set()):
                 thread_send = threading.Thread(target=self.enviaMetrica,args=(topico,acks,data_socket,message_id,qos,acks_lock))
                 thread_send.start()
                 count -= 1
                 message_id += 1
                 time.sleep(1/rate)
             espera = time.monotonic()
-            while (time.monotonic()-espera < self.drain):
+            while (time.monotonic()-espera < self.drain and not parar.is_set()):
                 cond = True
                 with acks_lock.read:
                     for valor in acks.values():
-                        if (valor==False): cond = False
+                        if (valor==False): 
+                            cond = False
+                            break
                 if (cond): break
-                time.sleep(0.5)
-
+                time.sleep(max(0, min(0.5, espera + self.drain - time.monotonic())))
         except OSError:
-            pass
+            return
         finally:
             parar.set()
-            if data_socket is not None: util.fechar(data_socket)
             if thread_ack is not None: thread_ack.join()
+            if data_socket is not None: util.fechar(data_socket)
 
     # ==================================================================
     # FUNCAO DE THREAD - ENVIA UMA METRICA E RETRANSMITE SE NECESSÁRIO
@@ -146,12 +159,15 @@ class Publisher:
             util.registaLog(self.log, self.id, topico, message_id)
         inicio = time.monotonic()
         while time.monotonic()-inicio < self.drain:
-            time.sleep(0.5)
+            time.sleep(max(0,min(0.5,self.drain-time.monotonic()+inicio)))
             with lock.read:
                 if acks[message_id]:
                     break
             try:
                 my_socket.sendto(message,addr)
+            #Erros que permitem retentar e obter sucesso
+            except BlockingIOError or InterruptedError:
+                continue
             except OSError:
                 break
 
@@ -167,10 +183,12 @@ class Publisher:
                 resposta, addr = my_socket.recvfrom(1024)
                 thread = threading.Thread(target=self.tratamentoEventCast,args=(acks,my_socket,lock,addr,qos,topic,resposta))
                 thread.start()
-            except socket.timeout:
+            except socket.timeout or InterruptedError or ConnectionResetError:
                 continue
             except OSError:
+                parar.set()
                 break
+
 
     def tratamentoEventCast(self,acks: Dict[int,bool], my_socket: socket.socket, lock: mylock.Lock, addr: Tuple[str,int], qos: int, topic: str, resposta: bytes):
         try:
@@ -179,7 +197,7 @@ class Publisher:
             return
         if valida:
             if ack:
-                if qos:
+                if qos==1:
                     with lock.write:
                         if message_id in acks: acks[message_id] = True
                 else:

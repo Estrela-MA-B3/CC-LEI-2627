@@ -29,13 +29,14 @@ class Subscriber:
         self.messages:Dict[str,Dict[str,Dict[str,Tuple[mylock.Lock,Set[int]]]]] = {}
         #ESTADO
         self.running:threading.Event = threading.Event()
+        self.threads_udp:Dict[str,Tuple[threading.Event,int]] = {} #topico -> (evento que controla término de thread de leitura, qos)
         #SOCKET
         self.control_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.control_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         #LOCKS
+        self.threads_udpLock = mylock.Lock()
         self.control_socketLock = mylock.Lock()
         self.messagesLock = mylock.Lock()
-        self.subscribeLock = mylock.Lock()
         self.logLock = mylock.Lock()
 
     # ==================================================
@@ -49,25 +50,31 @@ class Subscriber:
                 self.control_socket.connect(self.broker_control)
                 #Caso tenha mais subscricoes estas são feitas paralelamente em varias threads
                 for subscricao in self.subscribe:
-                    thread = threading.Thread(target=self.acaoProgramada,args=(0,True,subscricao[0],subscricao[1])) 
+                    thread = threading.Thread(target=self.acaoProgramada,args=(0,True,subscricao[0],subscricao[1]),daemon=True) 
                     thread_list.append(thread)
                     thread.start()
                 #Cria uma thread para cada ação
                 for acao in self.actions:
-                    thread = threading.Thread(target=self.acaoProgramada,args=(acao[0],acao[1],acao[2],acao[3])) 
+                    thread = threading.Thread(target=self.acaoProgramada,args=(acao[0],acao[1],acao[2],acao[3]),daemon=True) 
                     thread_list.append(thread)
                     thread.start()
                 #Adormece até ao momento de terminar e depois termina
                 time.sleep(self.duration-time.monotonic()+self.inicio)
-                self.running.set()
 
             except Exception as e:
                 print(f"Erro: {e}")
             
             finally:
-                util.fechar(self.control_socket)
+                try:
+                    to_message = subControl.constroiTOMessage(False,self.id)
+                    with self.control_socketLock.write:
+                        self.control_socket.sendall(to_message)
+                except Exception:
+                    pass
+                self.running.set()
                 for thread in thread_list:
                     thread.join()
+                util.fechar(self.control_socket)
 
     # ===================================================
     # FUNCAO DE THREAD - CRIA SOCKET/SUBSCREVE/CICLO_UDP
@@ -75,40 +82,53 @@ class Subscriber:
 
     def acaoProgramada(self,tempo :int,tipo : bool,topico : str,qos : int):
         data_socket = None
+        udp_thread = None
+        evento = None
+        data_port = 0
         try:
-            #Constroi a mensagem dependendo se é de subscricao ou publicacao
-            data_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-            data_socket.bind(('', 0))
-            data_port = data_socket.getsockname()[1]
             rs = tipo
             cs = not tipo
-            mensagem = subControl.controiMessage(False,False,rs,cs,False,qos,self.id,topico,data_port) 
+            if rs: 
+                data_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                data_socket.bind(('', 0))
+                data_port = data_socket.getsockname()[1]
+                evento = threading.Event()
+            #Constroi a mensagem dependendo se é de subscricao ou publicacao
+            mensagem = subControl.constroiMessage(False,False,rs,cs,False,qos,self.id,topico,data_port) 
             #Adormece a thread até que esteja no momento de atuar
-            time.sleep(max(tempo-time.monotonic()+self.inicio,0))
-            #Envia a mensagem e recebe resposta
+            if tempo>0: 
+                time.sleep(max(tempo-time.monotonic()+self.inicio,0))
+            #Inicia a thread de leituras
+            if rs and evento is not None:
+                udp_thread = threading.Thread(target=self.cicloUDP,args=(data_socket,evento))
+                with self.threads_udpLock.write:
+                    self.threads_udp[topico] = (evento,qos)
+                udp_thread.start()
+            #Envia a mensagem 
             with self.control_socketLock.write:
                 self.control_socket.sendall(mensagem)
-            if tempo:
-                if tipo: 
-                    with self.subscribeLock.write:
-                        self.subscribe.append((topico,qos))
-                else: 
-                    with self.subscribeLock.write:
-                        self.subscribe = [(filtro, nivel_qos) for filtro, nivel_qos in self.subscribe if filtro != topico]
-            self.cicloUDP(data_socket)
+            #Se for uma ação de unsubscribe aciona o evento próprio da thread e remove-a do dicionário
+            if cs:
+                with self.threads_udpLock.write:
+                    tuplo = self.threads_udp.pop(topico,None)
+                    if tuplo is not None:
+                        tuplo[0].set()
+               
         except OSError:
-            pass
+            return
         finally:
+            #Para as threads de ação programada de subscribe, esperamos que o cicloUDP termine e fechamos o socket
+            if udp_thread is not None: udp_thread.join()
             if data_socket is not None: util.fechar(data_socket)
 
     # ================================================================================
     # CICLO_UDP - RESPONSAVEL POR RECEBER METRICAS E CRIAR THREADS PARA O TRATAMENTO
     # ================================================================================
 
-    def cicloUDP(self, data_socket:socket.socket):
+    def cicloUDP(self, data_socket:socket.socket, evento:threading.Event):
         data_socket.settimeout(1.0)
-        while not self.running.is_set():
+        while not self.running.is_set() and not evento.is_set():
             try:
                 mensagem, addr = data_socket.recvfrom(2048)
                 thread = threading.Thread(target=self.tratamentoEventCast,args=(mensagem, addr,data_socket))
@@ -116,7 +136,7 @@ class Subscriber:
             except socket.timeout:
                 continue
             except OSError as e:
-                raise e
+                return
 
     # ===================================================
     # RECEBE UMA MENSAGEM COM METRICA E FAZ O TRATAMENTO 
@@ -130,7 +150,7 @@ class Subscriber:
                 data_socket.sendto(ack_message,addr)
                 self.regista_mensagem(self.id,message_id,topico,metrica,qos)
             else:
-                retransmit_message = eventCast.controiFastRetransmitMessage(message_id,self.id,topico)
+                retransmit_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,topico)
                 data_socket.sendto(retransmit_message,addr)
 
         except OSError or ValueError:        
@@ -145,15 +165,14 @@ class Subscriber:
         set_registo = None
         try:
             regiao, estacao, metrica = topico.split("/")
-            with self.messagesLock.read:
+            with self.messagesLock.write:
                 if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):
                     set_registo = self.messages[regiao][estacao][metrica]
-            if set_registo is None: 
-                with self.messagesLock.write:
-                    if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):
-                        set_registo = self.messages[regiao][estacao][metrica]
-                    else: 
-                        set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
+                if set_registo is None: 
+                        if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):
+                            set_registo = self.messages[regiao][estacao][metrica]
+                        else: 
+                            set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
             if qosEfetivo == 2:
                 with set_registo[0].read:
                     if (message_id in set_registo[1]): return
@@ -167,10 +186,10 @@ class Subscriber:
 
     def encontraQoS(self,topico:str,qos:int):
         if qos == 1: return qos
-        with self.subscribeLock.read:
-            lista = list(self.subscribe)
+        with self.threads_udpLock.read:
+            lista = list(self.threads_udp.items())
         for filtro,filtro_qos in lista:
-            if (util.filtroCorresponde(filtro,topico)) and filtro_qos == 2: return 2
+            if (util.filtroCorresponde(filtro,topico)) and filtro_qos[1] == 2: return 2
         return 1
 
    

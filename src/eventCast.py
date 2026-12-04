@@ -106,10 +106,10 @@ def constroiAckMessage(message_id: int,identificador: int,topico:str) -> bytes:
         metrica=""
     )
 
-def controiFastRetransmitMessage(message_id: int, identificador: int, topico: str)->bytes:
+def constroiFastRetransmitMessage(message_id: int, identificador: int, topico: str)->bytes:
     return constroiMessage(
             ack=True,
-            qos=1,
+            qos=2,
             message_id=message_id,
             identificador=identificador,
             topico=topico,
