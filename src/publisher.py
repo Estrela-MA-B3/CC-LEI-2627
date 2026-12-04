@@ -166,7 +166,7 @@ class Publisher:
             try:
                 my_socket.sendto(message,addr)
             #Erros que permitem retentar e obter sucesso
-            except BlockingIOError or InterruptedError:
+            except (BlockingIOError, InterruptedError):
                 continue
             except OSError:
                 break
@@ -183,7 +183,7 @@ class Publisher:
                 resposta, addr = my_socket.recvfrom(1024)
                 thread = threading.Thread(target=self.tratamentoEventCast,args=(acks,my_socket,lock,addr,qos,topic,resposta))
                 thread.start()
-            except socket.timeout or InterruptedError or ConnectionResetError:
+            except (socket.timeout, InterruptedError, ConnectionResetError):
                 continue
             except OSError:
                 parar.set()

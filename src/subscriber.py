@@ -153,7 +153,7 @@ class Subscriber:
                 retransmit_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,topico)
                 data_socket.sendto(retransmit_message,addr)
 
-        except OSError or ValueError:        
+        except (OSError, ValueError):        
             return
         
     # ==================================================
