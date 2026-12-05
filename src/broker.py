@@ -173,11 +173,6 @@ class Broker:
                     break
                 # So enviamos uma mensagem se estiver a pedir a porta UDP ou se for uma subscricao para comunicar o qos
                 if (udp): self.mensagemSubControl(client_socket,self.id)
-                # Se foi gerada uma terminacao ordenada por parte do broker ao publisher ou ao subscriber ele deve terminar
-                with self.subscritoresLock.read:
-                    if (tipo==1 and (not id in self.subscritores)):break
-                with self.publishersLock.read: 
-                    if (tipo==0 and (not id in self.publishers)):break
                 buffer = subControl.recebeMensagemSubControl(client_socket)
                 tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer) 
         except Exception:
@@ -345,8 +340,12 @@ class Broker:
         control_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         control_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         try:
-            time.sleep(3)
-            control_socket.connect(peer)
+            for i in range(0,5):
+                try:
+                    time.sleep(0.5)
+                    control_socket.connect(peer)
+                except Exception:
+                    pass
             while not self.running.is_set():
                 mensagem = fila.get()
                 if mensagem is None: 
