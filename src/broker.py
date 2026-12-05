@@ -230,13 +230,15 @@ class Broker:
                 elif qos==2: 
                     self.fastRetransmit(message_id,topico,identificador,addr,data_socket)
         else:
+            with self.pqLock.read:
+                t = "" if addr[0] not in self.peer_queues else topico 
             if valida:
-                thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,topico))
+                thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,t))
                 thread_ack.start()
                 self.cicloEnvioPublicao(mensagem,topico,message_id)
                 thread_ack.join()
             else:
-                self.enviaFREventCast(message_id,addr,data_socket,topico)
+                self.enviaFREventCast(message_id,addr,data_socket,t)
  
     def enviaACKEventCast(self,message_id:int, addr:Tuple[str,int],data_socket:socket.socket,topico:str):
         ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
@@ -344,12 +346,15 @@ class Broker:
         control_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         control_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         try:
+            connected = False
             for i in range(0,5):
                 try:
                     time.sleep(0.5)
                     control_socket.connect(peer)
+                    connected = True
                 except Exception:
                     pass
+            if connected == False: return
             while not self.running.is_set():
                 mensagem = fila.get()
                 if mensagem is None: 
