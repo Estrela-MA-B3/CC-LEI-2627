@@ -1,4 +1,3 @@
-
 import socket
 import threading
 import time
@@ -61,6 +60,8 @@ class Broker:
         self.sockets:Tuple[Dict[int,socket.socket],Dict[int,socket.socket]] = ({},{})
         # Array de mensagens de controlo para reenviar aos peers
         self.peer_queues:Dict[str,Queue[bytearray|None]] = {}
+        # Threads das ligações TCP a peers que foram aceites (as do conector ficam em list_thread, em executar)
+        self.peer_threads:List[threading.Thread] = []
         
         #ESTADO 
         self.running:threading.Event = threading.Event()
@@ -77,6 +78,7 @@ class Broker:
         self.publishersLock = mylock.Lock()
         self.socketsLock = mylock.Lock()
         self.pqLock = mylock.Lock()
+        self.peerThreadsLock = mylock.Lock()
 
     # ==================================================
     # CICLO PRINCIPAL
@@ -98,9 +100,11 @@ class Broker:
             
             for endPorta in self.peer:
                 self.peer_queues[endPorta[0]] = Queue()
-                thread = threading.Thread(target=self.conexaoPeerEventCast,args=(endPorta,),daemon=True)
-                list_thread.append(thread)
-                thread.start()
+                # Só o broker com o IP menor abre a ligação TCP; o outro espera por ela no accept (cicloTCP)
+                if self.souConector(endPorta):
+                    thread = threading.Thread(target=self.conexaoPeerEventCast,args=(endPorta,),daemon=True)
+                    list_thread.append(thread)
+                    thread.start()
 
             tcp_thread.start()
             udp_thread.start()
@@ -117,13 +121,18 @@ class Broker:
             with self.pqLock.read:
                 for lista in self.peer_queues.values():
                     if lista: lista.put(None)
+            # A ligação a cada peer é partilhada (leitura + escrita) e fica registada em self.sockets. Por isso é preciso esperar que as threads dos peers enviem o TO aos peers antes de tentar fechar os sockets.
+            for t in list_thread:
+                t.join()
+            with self.peerThreadsLock.read:
+                aceites = list(self.peer_threads)
+            for t in aceites:
+                t.join()
             util.fechar(self.control_socket)
             util.fechar(self.data_socket)
             self.fecha_sockets()
             if tcp_thread is not None: tcp_thread.join()
             if udp_thread is not None: udp_thread.join()
-            for t in list_thread: 
-                t.join()
 
     # ==================================================
     # FUNÇÃO DE CICLO DOS SOCKETS - SUBCONTROL (TCP)
@@ -134,9 +143,19 @@ class Broker:
         while not self.running.is_set():
             try:
                 client_socket, client_address = self.control_socket.accept()
-    
-                thread = threading.Thread(target=self.tratamentoSubControl,args=(client_socket, client_address))
-                thread.start()
+
+                with self.pqLock.read:
+                    is_peer = client_address[0] in self.peer_queues
+
+                if is_peer:
+                    # Peer com IP menor: esta ligação serve os dois sentidos (lê e escreve)
+                    thread = threading.Thread(target=self.ligacaoPeer,args=(client_socket, client_address),daemon=True)
+                    thread.start()
+                    with self.peerThreadsLock.write:
+                        self.peer_threads.append(thread)
+                else:
+                    thread = threading.Thread(target=self.tratamentoSubControl,args=(client_socket, client_address))
+                    thread.start()
 
             except socket.timeout:
                 continue
@@ -339,37 +358,70 @@ class Broker:
     # CONEXÕES COM PEERS 
     # ==================================================
 
+    def souConector(self, peer: Tuple[str, int]) -> bool:
+        return socket.inet_aton(self.bind) < socket.inet_aton(peer[0])
+
     def conexaoPeerEventCast(self, peer: Tuple[str, int]):
+        # Só corre no broker conector (IP menor). Depois de ligar, a ligação serve os dois sentidos.
+        control_socket = None
+        for _ in range(20):
+            # Como só um dos lados tenta ligar, damos mais tentativas ao peer para arrancar
+            if self.running.wait(0.5): break
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                s.connect(peer)
+                control_socket = s
+                break
+            except Exception:
+                s.close()
+        if control_socket is None:
+            with self.pqLock.write:
+                self.peer_queues.pop(peer[0],None)
+            return
+        self.ligacaoPeer(control_socket, peer)
+
+    def ligacaoPeer(self, control_socket: socket.socket, endereco: Tuple[str, int]):
+        # Gere a ligação TCP única com um peer: esta thread escreve (fila -> socket)
+        # e uma thread auxiliar lê (socket -> tratamentoSubControl).
+        ip = endereco[0]
         with self.pqLock.read:
-            fila = self.peer_queues.get(peer[0],None)
-        if fila is None: return
-        control_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        control_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            fila = self.peer_queues.get(ip,None)
+        if fila is None:
+            util.fechar(control_socket)
+            return
+        peer_fechou = threading.Event()
+        leitor = threading.Thread(target=self.leituraPeer,args=(control_socket,endereco,fila,peer_fechou),daemon=True)
+        leitor.start()
         try:
-            connected = False
-            for i in range(0,5):
-                try:
-                    time.sleep(0.5)
-                    control_socket.connect(peer)
-                    connected = True
-                except Exception:
-                    pass
-            if connected == False: return
             while not self.running.is_set():
                 mensagem = fila.get()
-                if mensagem is None: 
+                if mensagem is None:
                     break
                 message = subControl.alteraPorta(mensagem, self.data_port)
                 control_socket.sendall(message)
-            message = subControl.constroiTOMessage(True,self.id)
-            control_socket.sendall(message)
+            if not peer_fechou.is_set():
+                message = subControl.constroiTOMessage(True,self.id)
+                control_socket.sendall(message)
         except Exception:
             pass
         finally:
             with self.pqLock.write:
-                self.peer_queues.pop(peer[0],None)
-            control_socket.close()
-                
+                self.peer_queues.pop(ip,None)
+            #Evita que a leitura fique presa a ler mensagem do socket
+            util.fechar(control_socket)
+            leitor.join()
+
+    def leituraPeer(self, control_socket: socket.socket, endereco: Tuple[str, int], fila: "Queue[Optional[bytearray]]", recebiTO: threading.Event):
+        try:
+            self.tratamentoSubControl(control_socket, endereco)
+        finally:
+            # Se a leitura terminar por causa do peer
+            if not self.running.is_set():
+                #Informo a thread de envio que recebi uma TO ou que a conexão falhou
+                recebiTO.set()
+                #Acordo a thread
+                fila.put(None)
+
     # ==================================================
     # REGISTO DE PUBLICACAO / TOPICO
     # ==================================================
