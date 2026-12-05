@@ -155,26 +155,29 @@ class Broker:
             buffer = subControl.recebeMensagemSubControl(client_socket)
             tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer)
             tipo = 0 if ps else 1
-            id = identificador
+            with self.pqLock.read:
+                id = - identificador if  client_address[0] in self.peer_queues else identificador
             with self.socketsLock.write:
                 self.sockets[tipo][id] = client_socket
             while not self.running.is_set():
                 if (rs and topico):
-                    if (ps): self.registoPub(identificador,topico,QoS,client_address[0])
-                    else: self.subscricaoSub(identificador,topico,QoS,porta,client_address[0])
+                    if (ps): 
+                        self.registoPub(id,topico,QoS,client_address[0])
+                    else: 
+                        self.subscricaoSub(id,topico,QoS,porta,client_address[0])
                 elif (cs): 
-                    if (ps): self.cancelaPublicacao(identificador,topico,client_address[0])
-                    else: self.cancelarSubscricao(identificador,topico,client_address[0])
+                    if (ps): self.cancelaPublicacao(id,topico,client_address[0])
+                    else: self.cancelarSubscricao(id,topico,client_address[0])
                 elif (to): 
-                    self.terminacaoOrdenada(ps,identificador,client_address[0])
+                    self.terminacaoOrdenada(ps,id,client_address[0])
                     break
                 # So enviamos uma mensagem se estiver a pedir a porta UDP ou se for uma subscricao para comunicar o qos
                 if (udp): self.mensagemSubControl(client_socket,self.id)
                 # Se foi gerada uma terminacao ordenada por parte do broker ao publisher ou ao subscriber ele deve terminar
                 with self.subscritoresLock.read:
-                    if (not ps and (not identificador in self.subscritores)):break
+                    if (tipo==1 and (not id in self.subscritores)):break
                 with self.publishersLock.read: 
-                    if (ps and (not identificador in self.publishers) or to):break
+                    if (tipo==0 and (not id in self.publishers)):break
                 buffer = subControl.recebeMensagemSubControl(client_socket)
                 tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer) 
         except Exception:
@@ -223,6 +226,8 @@ class Broker:
             return
         if ack:
             if valida:
+                with self.pqLock.read:
+                    if addr[0] in self.peer_queues: identificador = - identificador
                 #qos é usado como flag de auxílio que indica se é um ack normal ou se é um fastRetransmit 
                 if qos==1:
                     self.registaAckEventCast(message_id,topico,identificador,addr[0])
@@ -289,8 +294,6 @@ class Broker:
         data_socket.close()
 
     def registaAckEventCast(self,message_id:int,topico:str,identificador:int,endIP:str):
-        with self.pqLock.read:
-            if endIP in self.peer_queues: identificador = - identificador
         ack_dic = None
         partes = topico.split("/")
         if len(partes) != 3 or any(not parte or parte == "*" for parte in partes):return
@@ -346,7 +349,8 @@ class Broker:
             control_socket.connect(peer)
             while not self.running.is_set():
                 mensagem = fila.get()
-                if mensagem is None: break
+                if mensagem is None: 
+                    break
                 message = subControl.alteraPorta(mensagem, self.data_port)
                 control_socket.sendall(message)
             message = subControl.constroiTOMessage(True,self.id)
@@ -368,7 +372,6 @@ class Broker:
             return 
         
         regiao, estacao, metrica = partes
-        if endIP in self.peer_queues: publisher_id = -publisher_id
         
         # Insere na arvore todas as estruturas que é preciso criar 
         with self.topicLock.write:
@@ -391,9 +394,6 @@ class Broker:
         # Subscrição com formato inválido 
         if len(partes) < 2 or len(partes)>3:
             return 
-        
-        with self.pqLock.read:
-            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
 
         # Faz a subscrição
         if len(partes) == 2 and partes[1] == "*":
@@ -430,13 +430,12 @@ class Broker:
             tuplo = self.subscritores.setdefault(subscriber_id, (endIP,{}))
             tuplo[1][topico] = portaUDP
 
+
     # ==================================================
     # CANCELAMENTO DE SUBSCRICAO
     # ==================================================
 
     def cancelaPublicacao(self, subscriber_id: int, topico: str, endIP: str):
-        with self.pqLock.read:
-            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
         #Vai buscar todos os topicos registados
         with self.publishersLock.write:
             topicos = self.publishers.get(subscriber_id,None)
@@ -444,9 +443,8 @@ class Broker:
             topicos.remove(topico)
         #Atualiza a árvore de topicos para indicar que não tem mais um qos registado para aquele topico e informa os peers
         with self.topicLock.write:
-            for topico in topicos:
-                for regiao,estacao,metrica in topico.split("/"):
-                    self.topics[regiao].children[estacao].children[metrica].qos = 0
+            regiao,estacao,metrica = topico.split("/")
+            self.topics[regiao].children[estacao].children[metrica].qos = 0
             if (endIP!=""):
                 cancelaPub_message = subControl.constroiMessageBA(False,True,False,True,False,1,self.id,topico,self.data_port)
                 self.floodPeers(cancelaPub_message,endIP)
@@ -461,10 +459,6 @@ class Broker:
         # Subscrição com formato inválido 
         if len(partes) < 2 or len(partes) > 3 or "*" in partes[:-1]:
             return
-
-        #Se for um peer devemos utilizar o negativo do id para não fazer conflito
-        with self.pqLock.read:
-            if (endIP in self.peer_queues): subscriber_id = -subscriber_id
 
         with self.topicLock.read:
             region_node = self.topics.get(partes[0],None)
@@ -527,18 +521,14 @@ class Broker:
     # ==================================================
 
     def terminacaoOrdenada(self, ps:bool, identificador:int, endIP: str):
-        broker = True if endIP in self.peer_queues else False
         # Caso seja um PUBLISHER
-        if ps or broker:
+        if ps or identificador<0:
             #Vai buscar todos os topicos registados
             with self.publishersLock.read:
                 topicos = list(self.publishers.get(identificador,[]))
             #Cancela todos os registos de publicação
             for topico in topicos:
                 self.cancelaPublicacao(identificador,topico,endIP)
-            #Define o id do broker para a remoção final 
-            if (broker):
-                identificador = -identificador
             #Remove o publisher
             with self.publishersLock.write:
                 self.publishers.pop(identificador,None)
@@ -548,16 +538,13 @@ class Broker:
                 if socket is not None: util.fechar(socket)
     
         # Caso seja um SUBSCRIBER
-        if not ps or broker:
+        if not ps or identificador<0:
             with self.subscritoresLock.write:
                 tuplo = self.subscritores.get(identificador,None)
                 topicos = list(tuplo[1].keys()) if tuplo is not None else []
             #Cancela todas as subscrições
             for topico in topicos:
                 self.cancelarSubscricao(identificador,topico,endIP)
-            #Define o id do broker para a remoção final
-            if (broker):
-                identificador = -identificador
             #Remove subscritor 
             with self.subscritoresLock.write:
                 self.subscritores.pop(identificador,None)

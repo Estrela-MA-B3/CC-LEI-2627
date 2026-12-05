@@ -72,6 +72,8 @@ class Publisher:
                 self.control_socket.sendall(to_message)
 
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"Erro: {e}")
         
         finally:
