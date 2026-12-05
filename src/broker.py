@@ -233,7 +233,7 @@ class Broker:
             if valida:
                 thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,topico))
                 thread_ack.start()
-                self.cicloEnvioPublicao(mensagem,topico,message_id,addr[0])
+                self.cicloEnvioPublicao(mensagem,topico,message_id)
                 thread_ack.join()
             else:
                 self.enviaFREventCast(message_id,addr,data_socket,topico)
@@ -246,7 +246,7 @@ class Broker:
         fr_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,topico)
         self.enviaPublicacao(addr,fr_message,data_socket)
 
-    def cicloEnvioPublicao(self, mensagem:bytes, topico: str, message_id:int, endIP:str):
+    def cicloEnvioPublicao(self, mensagem:bytes, topico: str, message_id:int):
         #Operação com Lock para ver quem são os destinatários a enviar!
         sub_dic, ack_dic = self.obterDestinatarios(topico,message_id)
         if sub_dic is None or ack_dic is None: return
@@ -271,7 +271,7 @@ class Broker:
                 evicted = False
                 # Verifica se está no momento de fazer evict 
                 if time.monotonic() - tempo > self.evict_after:
-                    thread = threading.Thread(target=self.terminacaoOrdenada,args=(False, id_sub, ""))
+                    thread = threading.Thread(target=self.terminacaoOrdenada,args=(False, id_sub, sub_dic[id_sub][0]))
                     thread.start()
                     evicted=True
                 #Verifica se ele foi terminado por completo
