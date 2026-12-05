@@ -262,8 +262,8 @@ class Broker:
             with ack_dic[0].write:
                 ack_dic[1][id_sub] = time.monotonic()
             self.enviaPublicacao(endereco,mensagem,data_socket)
-        
-        while not self.running.wait(1) and not evento.is_set():
+        tempo = 0.1
+        while not self.running.wait(tempo) and not evento.is_set():
             with ack_dic[0].read:
                 lista = list(ack_dic[1].items())
             if not lista: break
@@ -284,6 +284,7 @@ class Broker:
                     with ack_dic[0].write:
                         ack_dic[1].pop(id_sub,None)
                 else: self.enviaPublicacao(sub_dic[id_sub],mensagem,data_socket)
+            tempo *= 2
         evento.set()
         ack_thread.join()
         data_socket.close()
@@ -323,7 +324,10 @@ class Broker:
             ack_dic = metric_node.messages.get(message_id)
             if ack_dic is None:
                 return
+            #A publicação já não está registada
             qos = metric_node.qos
+            if qos == 0:
+                return
         message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"")
         with ack_dic[0].read:
             if identificador in ack_dic[1]:

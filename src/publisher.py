@@ -160,6 +160,7 @@ class Publisher:
         with self.logLock.write:
             util.registaLog(self.log, self.id, topico, message_id)
         inicio = time.monotonic()
+        tempo = 0.1
         while time.monotonic()-inicio < self.drain:
             time.sleep(max(0,min(0.5,self.drain-time.monotonic()+inicio)))
             with lock.read:
@@ -167,8 +168,10 @@ class Publisher:
                     break
             try:
                 my_socket.sendto(message,addr)
+                tempo*=2
             #Erros que permitem retentar e obter sucesso
             except (BlockingIOError, InterruptedError):
+                tempo*=4
                 continue
             except OSError:
                 break
