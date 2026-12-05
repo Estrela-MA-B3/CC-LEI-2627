@@ -190,8 +190,8 @@ class Broker:
                 elif (to): 
                     self.terminacaoOrdenada(ps,id,client_address[0])
                     break
-                # So enviamos uma mensagem se estiver a pedir a porta UDP ou se for uma subscricao para comunicar o qos
-                if (udp): self.mensagemSubControl(client_socket,self.id)
+                # So enviamos uma mensagem se estiver a pedir a porta UDP
+                if (udp and ps): self.mensagemSubControl(client_socket,self.id)
                 buffer = subControl.recebeMensagemSubControl(client_socket)
                 tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer) 
         except Exception:
@@ -505,6 +505,7 @@ class Broker:
         with self.topicLock.write:
             regiao,estacao,metrica = topico.split("/")
             self.topics[regiao].children[estacao].children[metrica].qos = 0
+            self.topics[regiao].children[estacao].children[metrica].messages = {}
             if (endIP!=""):
                 cancelaPub_message = subControl.constroiMessageBA(False,True,False,True,False,1,self.id,topico,self.data_port)
                 self.floodPeers(cancelaPub_message,endIP)

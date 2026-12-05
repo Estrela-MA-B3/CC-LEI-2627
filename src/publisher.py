@@ -50,8 +50,12 @@ class Publisher:
             mensagem = subControl.constroiMessage(True,True,True,False,False,self.publish[0][1],self.id,self.publish[0][0],0)
             self.control_socket.sendall(mensagem)
             resposta = subControl.recebeMensagemSubControl(self.control_socket)
-            tamanhoTotal, es, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(resposta)
-            self.broker_data = (self.broker_data[0],porta)
+            tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(resposta)
+            if (subControl.tem_porta(udp,ps,rs)):
+                self.broker_data = (self.broker_data[0],porta)
+            else: 
+                print("Erro não recebeu a porta UDP do broker")
+                return
             #Inicia o ciclo de publicação com o registoPub a False
             thread = threading.Thread(target=self.cicloPublicacao,args=(self.publish[0][0],self.publish[0][1],self.publish[0][2],self.publish[0][3],False))
             thread.start()
