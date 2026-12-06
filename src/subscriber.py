@@ -146,11 +146,11 @@ class Subscriber:
         try:
             ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
             if valida:
-                ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
+                ack_message = eventCast.constroiAckMessage(message_id,self.id,"")
                 data_socket.sendto(ack_message,addr)
                 self.regista_mensagem(self.id,message_id,topico,metrica,qos)
             else:
-                retransmit_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,topico)
+                retransmit_message = eventCast.constroiFastRetransmitMessage(message_id,self.id,"")
                 data_socket.sendto(retransmit_message,addr)
 
         except (OSError, ValueError):        

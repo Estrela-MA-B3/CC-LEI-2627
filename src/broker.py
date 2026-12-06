@@ -211,9 +211,9 @@ class Broker:
         except OSError as e:
             raise e
 
-    # ==================================================
-    # FUNÇÃO DE CICLO DOS SOCKETS - MAIN EVENTCAST (UDP)
-    # ==================================================
+    # =====================================================================
+    # SOCKET PRINCIPAL DO EVENTCAST - RECEÇÃO E ENVIO DE PUBLICAÇÕES (UDP)
+    # =====================================================================
 
     def cicloUDP(self,data_socket : socket.socket, evento : threading.Event):
         data_socket.settimeout(1.0)
@@ -229,36 +229,54 @@ class Broker:
             except OSError:
                 evento.set()
 
-    # ==================================================
-    # TRATAMENTO DE UMA MENSAGEM RECEBIDA - EVENTCAST
-    # ==================================================
-
     def tratamentoEventCast(self, mensagem:bytes, addr:Tuple[str,int],data_socket:socket.socket):
-        try: 
-            ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
-        except Exception:
-            return
-        if ack:
-            if valida:
-                with self.pqLock.read:
-                    if addr[0] in self.peer_queues: identificador = - identificador
-                #qos é usado como flag de auxílio que indica se é um ack normal ou se é um fastRetransmit 
-                if qos==1:
-                    self.registaAckEventCast(message_id,topico,identificador,addr[0])
-                # Assumir que temos acesso à metrica porque está guardada na estrutura de dados
-                elif qos==2: 
-                    self.fastRetransmit(message_id,topico,identificador,addr,data_socket)
-        else:
-            with self.pqLock.read:
-                t = "" if addr[0] not in self.peer_queues else topico 
-            if valida:
-                thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,t))
-                thread_ack.start()
-                self.cicloEnvioPublicao(mensagem,topico,message_id)
-                thread_ack.join()
-            else:
-                self.enviaFREventCast(message_id,addr,data_socket,t)
- 
+            try: 
+                ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
+            except Exception:
+                return
+            if not ack:
+                if valida:
+                    thread_ack = threading.Thread(target=self.enviaACKEventCast,args=(message_id,addr,data_socket,""))
+                    thread_ack.start()
+                    self.cicloEnvioPublicao(mensagem,topico,message_id)
+                    thread_ack.join()
+                else:
+                    self.enviaFREventCast(message_id,addr,data_socket,"")
+
+    # =========================================
+    # TRATAMENTO DE ACKS DO EVENTCAST 
+    # =========================================
+
+    def cicloRecebeACKS(self,data_socket : socket.socket, evento : threading.Event, topico: str):
+        data_socket.settimeout(1.0)
+        while not self.running.is_set() and not evento.is_set():
+            try:
+                mensagem, addr = data_socket.recvfrom(1024)
+    
+                thread = threading.Thread(target=self.tratamentoACKEventCast,args=(mensagem, addr,data_socket,topico))
+                thread.start()
+            
+            except socket.timeout:
+                continue
+            except OSError:
+                evento.set()
+
+    def tratamentoACKEventCast(self, mensagem:bytes, addr:Tuple[str,int],data_socket:socket.socket,topic:str):
+            try: 
+                ack, qos, message_id, identificador, topico, metrica, valida = eventCast.interpretarEventCast(mensagem)
+            except Exception:
+                return
+            if ack:
+                if valida:
+                    with self.pqLock.read:
+                        if addr[0] in self.peer_queues: identificador = - identificador
+                    #qos é usado como flag de auxílio que indica se é um ack normal ou se é um fastRetransmit 
+                    if qos==1:
+                        self.registaAckEventCast(message_id,topic,identificador,addr[0])
+                    # Assumir que temos acesso à metrica porque está guardada na estrutura de dados
+                    elif qos==2: 
+                        self.fastRetransmit(message_id,topic,identificador,addr,data_socket)  
+
     def enviaACKEventCast(self,message_id:int, addr:Tuple[str,int],data_socket:socket.socket,topico:str):
         ack_message = eventCast.constroiAckMessage(message_id,self.id,topico)
         self.enviaPublicacao(addr,ack_message,data_socket)
@@ -276,7 +294,7 @@ class Broker:
         data_socket.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
         data_socket.bind((self.bind,0))
         evento = threading.Event()
-        ack_thread = threading.Thread(target=self.cicloUDP,args=(data_socket,evento))
+        ack_thread = threading.Thread(target=self.cicloRecebeACKS,args=(data_socket,evento,topico))
         ack_thread.start()
 
         for id_sub,endereco in sub_dic.items():
