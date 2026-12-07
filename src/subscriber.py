@@ -174,8 +174,6 @@ class Subscriber:
                         else: 
                             set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
             if qosEfetivo == 2:
-                with set_registo[0].read:
-                    if (message_id in set_registo[1]): return
                 with set_registo[0].write:
                     if(message_id in set_registo[1]): return
                     set_registo[1].add(message_id)
