@@ -1,57 +1,40 @@
 import socket
 from typing import Tuple
 
-SUBCONTROL_HEADER_SIZE = 3
+def interpretar_SubControl(dados: bytearray) -> Tuple[bool, bool, bool, bool, bool, int, int, int, str]:
+    if len(dados) < 2:
+        raise ValueError("Mensagem incompleta: faltam flags/identificador.")
 
-def interpretar_SubControl(dados: bytearray) -> Tuple[int, bool, bool, bool, bool, bool, int, int, int, str]:
-    # Ler os campos obrigatórios
-    tamanhoTotal = dados[0]
-    flags = dados[1]
-    identificador = dados[2]
+    flags = dados[0]
+    identificador = dados[1]
 
-    # Interpretar as flags
     udp = bool(flags & 0b10000000)
     ps  = bool(flags & 0b01000000)
     rs  = bool(flags & 0b00100000)
     cs  = bool(flags & 0b00010000)
     to  = bool(flags & 0b00001000)
-    qos = ((flags >> 2) & 0b00000001 ) + 1
-    # Bits 1 e 0 são reservados para flags futuras
+    qos = ((flags >> 2) & 0b1) + 1
 
-    posicao = 3
-
+    posicao = 2
     porta = 0
     topico = ""
 
-    # A porta UDP está presente se (udp ou rs) e não ps
-    if tem_porta(udp,ps,rs):
-
-        if posicao + 2 > tamanhoTotal:
+    if tem_porta(udp, ps, rs):
+        if posicao + 2 > len(dados):
             raise ValueError("Mensagem incompleta: falta a porta UDP.")
-
-        porta = int.from_bytes(
-            dados[posicao:posicao + 2],
-            byteorder="big"
-        )
-
+        porta = int.from_bytes(dados[posicao:posicao + 2], byteorder="big")
         posicao += 2
 
-    # O tópico está presente se rs=True ou cs=True
-    if tem_topico(rs,cs):
-            topico = dados[posicao:tamanhoTotal].decode("utf-8")
+    if tem_topico(rs, cs):
+        if posicao + 1 > len(dados):
+            raise ValueError("Mensagem incompleta: falta o tamanho do tópico.")
+        tamanhoTopico = dados[posicao]
+        posicao += 1
+        if posicao + tamanhoTopico > len(dados):
+            raise ValueError("Mensagem incompleta: tópico truncado.")
+        topico = dados[posicao:posicao + tamanhoTopico].decode("utf-8")
 
-    return (
-        tamanhoTotal,
-        udp,
-        ps,
-        rs,
-        cs,
-        to,
-        qos,
-        identificador,
-        porta,
-        topico
-    )
+    return (udp, ps, rs, cs, to, qos, identificador, porta, topico)
 
 def constroiUDPMessage(identificador: int, portaUDP: int) -> bytes:
     return constroiMessage(
@@ -79,9 +62,7 @@ def constroiTOMessage(ps: bool, identificador: int) -> bytes:
             porta=0
         )
 
-def constroiMessageBA(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: int,topico: str,porta: int) -> bytearray:
-    
-    # Construir o byte de flags
+def constroiMessageBA(udp: bool, ps: bool, rs: bool, cs: bool, to: bool, qos: int, id: int, topico: str, porta: int) -> bytearray:
     flags = (
         (int(udp) << 7) |
         (int(ps)  << 6) |
@@ -91,33 +72,19 @@ def constroiMessageBA(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id:
         ((qos-1)  << 2)
     )
 
-    # Os bits 1 e 0 ficam reservados (0)
-
-    # Criar mensagem
     mensagem = bytearray()
-
-    # Byte 0: espaço reservado para TamanhoTotal
-    mensagem.append(0)
-
-    # Byte 1: Flags
     mensagem.append(flags)
-
-    # Byte 2: Identificador
     mensagem.append(id)
 
-    # Incluir porta UDP se UDP=True e ps=False
-    if tem_porta(udp,ps,rs):
+    if tem_porta(udp, ps, rs):
         mensagem.extend(porta.to_bytes(2, byteorder="big"))
 
-    # Incluir tópico se rs=True ou cs=True
-    if tem_topico(rs,cs):
-        mensagem.extend(topico.encode("utf-8"))
-
-    # Calcular TamanhoTotal (cabeçalho + payload)
-    tamanhoTotal = len(mensagem)
-
-    # Atualizar primeiro byte com o tamanho total
-    mensagem[0] = tamanhoTotal
+    if tem_topico(rs, cs):
+        topicoB = topico.encode("utf-8")
+        if len(topicoB) > 255:
+            raise ValueError("Tópico demasiado grande (máx. 255 bytes).")
+        mensagem.append(len(topicoB))
+        mensagem.extend(topicoB)
 
     return mensagem
 
@@ -134,41 +101,53 @@ def constroiMessage(udp: bool,ps: bool,rs: bool,cs: bool,to: bool,qos: int,id: i
                 porta=porta
             ))
 
-def recebeMensagemSubControl(client_socket: socket.socket) -> bytearray:
-    resultado = bytearray()
-    tamanhoTotalB = client_socket.recv(1)
-    if not tamanhoTotalB:
-        raise ConnectionError("Ligação TCP terminada")
-    tamanhoTotal = tamanhoTotalB[0]
-    if tamanhoTotal < SUBCONTROL_HEADER_SIZE:
-        raise ValueError("Tamanho de mensagem inválido")
-    resultado.extend(tamanhoTotalB)
-    em_falta = tamanhoTotal - 1
-    while em_falta > 0:
-        dados = client_socket.recv(em_falta)
-        if not dados:
+def _recv_exato(sock: socket.socket, n: int, inicio: bool = False) -> bytes:
+    dados = bytearray()
+    while len(dados) < n:
+        parte = sock.recv(n - len(dados))
+        if not parte:
+            if inicio and not dados:
+                raise ConnectionError("Ligação TCP terminada")
             raise ConnectionError("Ligação terminada a meio de uma mensagem")
-        resultado.extend(dados)
-        em_falta -= len(dados)
+        dados.extend(parte)
+    return bytes(dados)
+
+def recebeMensagemSubControl(client_socket: socket.socket) -> bytearray:
+    resultado = bytearray(_recv_exato(client_socket, 2, inicio=True))
+
+    flags = resultado[0]
+    udp = bool(flags & 0b10000000)
+    ps  = bool(flags & 0b01000000)
+    rs  = bool(flags & 0b00100000)
+    cs  = bool(flags & 0b00010000)
+
+    com_porta = tem_porta(udp, ps, rs)
+    com_topico = tem_topico(rs, cs)
+
+    # Porta (2Bytes) e tamanho do tópico (1Byte) são campos de tamanho fixos: lidos de uma vez
+    fixos = (2 if com_porta else 0) + (1 if com_topico else 0)
+    if fixos:
+        resultado.extend(_recv_exato(client_socket, fixos))
+
+    # O tamanho do tópico é o último byte lido
+    if com_topico:
+        resultado.extend(_recv_exato(client_socket, resultado[-1]))
+
     return resultado
 
 def alteraPorta(mensagem: bytearray, porta: int) -> bytearray:
-
-    # Criar cópia para não alterar a mensagem original
     novaMensagem = bytearray(mensagem)
+    flags = novaMensagem[0]
 
-    flags = novaMensagem[1]
-
-    # QoS = 1 -> limpar apenas o bit 2 (preserva o bit 'to' no bit 3)
-    novaMensagem[1] = flags & 0b11111011
+    # QoS = 1 -> limpar apenas o bit 2
+    novaMensagem[0] = flags & 0b11111011
 
     udp = bool(flags & (1 << 7))
     ps  = bool(flags & (1 << 6))
     rs  = bool(flags & (1 << 5))
 
-    # Substituir a porta, caso esteja presente
     if tem_porta(udp, ps, rs):
-        novaMensagem[3:5] = (porta & 0xFFFF).to_bytes(2, byteorder="big")
+        novaMensagem[2:4] = (porta & 0xFFFF).to_bytes(2, byteorder="big")
 
     return novaMensagem
 

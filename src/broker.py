@@ -172,7 +172,7 @@ class Broker:
         tipo = 0
         try:
             buffer = subControl.recebeMensagemSubControl(client_socket)
-            tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer)
+            udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer)
             tipo = 0 if ps else 1
             with self.pqLock.read:
                 id = - identificador if  client_address[0] in self.peer_queues else identificador
@@ -193,7 +193,7 @@ class Broker:
                 # So enviamos uma mensagem se estiver a pedir a porta UDP
                 if (udp and ps): self.mensagemSubControl(client_socket,self.id)
                 buffer = subControl.recebeMensagemSubControl(client_socket)
-                tamanhoTotal, udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer) 
+                udp, ps, rs, cs, to, QoS, identificador, porta, topico = subControl.interpretar_SubControl(buffer) 
         except Exception:
             pass
         finally:
