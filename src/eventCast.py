@@ -13,9 +13,13 @@ def interpretarEventCast(dados: bytes) -> Tuple[bool, int, int, int, str, str, b
 
     # VERIFICAÇÃO DO CHECKSUM
     checksum_recebido = dados[0] & MASCARA_CHECKSUM
-    copia = bytearray(dados)
-    copia[0] &= ~MASCARA_CHECKSUM & 0xFF   # zera os 6 bits do checksum
-    valida  =  calculaChecksum(bytes(copia)) == checksum_recebido
+    if checksum_recebido == 0:                                    
+        # bits todos a 0 -> checksum não utilizado -> válida      
+        valida = True                                             
+    else:                                                         
+        copia = bytearray(dados)                                  
+        copia[0] &= ~MASCARA_CHECKSUM & 0xFF   # zera os 6 bits do checksum
+        valida  =  calculaChecksum(bytes(copia)) == checksum_recebido
         
     posicao = 0
     # 1. FLAGS (8 bits)
@@ -62,7 +66,7 @@ def interpretarEventCast(dados: bytes) -> Tuple[bool, int, int, int, str, str, b
         valida
     )
 
-def constroiMessage(ack: bool,qos: int,message_id: int,identificador: int,topico: str,metrica: str) -> bytes:
+def constroiMessage(ack: bool, qos: int, message_id: int, identificador: int, topico: str, metrica: str, checksum: bool) -> bytes:  
 
     # CONVERTER STRINGS PARA UTF-8
     topico_bytes = topico.encode("utf-8")
@@ -70,7 +74,7 @@ def constroiMessage(ack: bool,qos: int,message_id: int,identificador: int,topico
     # CONSTRUIR FLAGS
     # Bit 7 = ACK
     # Bit 6 = QoS (0 = QoS 1, 1 = QoS 2)
-    # Bits 5-0 = Reservados (0)
+    # Bits 5-0 = Checksum (0 se não for calculado)
     flags = (
         (int(ack) << 7) |
         ((qos-1)  << 6)
@@ -92,8 +96,9 @@ def constroiMessage(ack: bool,qos: int,message_id: int,identificador: int,topico
             mensagem.append(len(metrica_bytes))
             # 7. MÉTRICA
             mensagem.extend(metrica_bytes)
-    # CHECKSUM sobre a mensagem completa (bits 5-0 ainda a 0)
-    mensagem[0] |= calculaChecksum(bytes(mensagem))
+    # CHECKSUM (opcional): se checksum=False, os bits 5-0 ficam a 0
+    if checksum:                                                  
+        mensagem[0] |= calculaChecksum(bytes(mensagem))           
     return bytes(mensagem)
 
 def constroiAckMessage(message_id: int,identificador: int,topico:str) -> bytes:
@@ -103,7 +108,8 @@ def constroiAckMessage(message_id: int,identificador: int,topico:str) -> bytes:
         message_id=message_id,
         identificador=identificador,
         topico=topico,
-        metrica=""
+        metrica="",
+        checksum=False                                         
     )
 
 def constroiFastRetransmitMessage(message_id: int, identificador: int, topico: str)->bytes:
@@ -113,5 +119,6 @@ def constroiFastRetransmitMessage(message_id: int, identificador: int, topico: s
             message_id=message_id,
             identificador=identificador,
             topico=topico,
-            metrica=""
+            metrica="",
+            checksum=False                                        
         )

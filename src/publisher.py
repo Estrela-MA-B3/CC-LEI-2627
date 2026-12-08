@@ -132,7 +132,7 @@ class Publisher:
                 thread_send = threading.Thread(target=self.enviaMetrica,args=(topico,acks,data_socket,message_id,qos,acks_lock))
                 thread_send.start()
                 count -= 1
-                message_id += 1
+                message_id = (message_id + 1) % 65536
                 time.sleep(1/rate)
             espera = time.monotonic()
             while (time.monotonic()-espera < self.drain and not parar.is_set()):
@@ -157,7 +157,7 @@ class Publisher:
 
     def enviaMetrica(self,topico:str,acks:Dict[int,bool],my_socket:socket.socket,message_id:int,qos:int, lock:mylock.Lock):
         addr = self.broker_data
-        message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"")
+        message = eventCast.constroiMessage(False,qos,message_id,self.id,topico,"",True)
         with lock.write:
             acks[message_id]=False
         my_socket.sendto(message,addr)
@@ -210,7 +210,7 @@ class Publisher:
                     with lock.write:
                         if message_id in acks: acks[message_id] = True
                 else:
-                    message = eventCast.constroiMessage(False,qos,message_id,self.id,topic,"")
+                    message = eventCast.constroiMessage(False,qos,message_id,self.id,topic,"",True)
                     my_socket.sendto(message,addr)
 
 

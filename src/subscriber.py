@@ -166,15 +166,11 @@ class Subscriber:
         try:
             regiao, estacao, metrica = topico.split("/")
             with self.messagesLock.write:
-                if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):
-                    set_registo = self.messages[regiao][estacao][metrica]
-                if set_registo is None: 
-                        if (regiao in self.messages and estacao in self.messages[regiao] and metrica in self.messages[regiao][estacao]):
-                            set_registo = self.messages[regiao][estacao][metrica]
-                        else: 
-                            set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
+                set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
             if qosEfetivo == 2:
                 with set_registo[0].write:
+                    #Reset quando o message_id dá a volta
+                    if message_id==0: set_registo[1].clear()
                     if(message_id in set_registo[1]): return
                     set_registo[1].add(message_id)
             with self.logLock.write:
