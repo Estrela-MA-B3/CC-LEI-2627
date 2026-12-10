@@ -6,6 +6,7 @@ import eventCast
 import subControl
 from typing import List,Dict,Tuple,Set
 import configParser
+from configParser import AcaoSubscricao,Subscricao,EnderecoPorta
 import mylock
 
 # ==================================================
@@ -19,13 +20,13 @@ class Subscriber:
         self.id:int = config["id"]
         self.inicio = 0.0
         #Vamos assumir que é (ip,porta)
-        self.broker_control: Tuple[str, int] = config["broker_control"]
+        self.broker_control: EnderecoPorta = config["broker_control"]
         self.log:str = config["log"]
         self.duration: int = config["duration"]
         #Vamos assumir que subscribe é uma lista de (filtro, QoS)
-        self.subscribe : List[Tuple[str, int]] = config["subscribe"]
+        self.subscribe : List[Subscricao] = config["subscribe"]
         #Vamos assumir que é uma lista de (tempo,True=subscribe ou false=unsubscribe (1 ou 0), topico, qos (apenas usado no True)) neste momento não dividimos mas depois pode ser dividido
-        self.actions: List[Tuple[int, bool, str, int]] = config["at"]
+        self.actions: List[AcaoSubscricao] = config["at"]
         self.messages:Dict[str,Dict[str,Dict[str,Tuple[mylock.Lock,Set[int]]]]] = {}
         #ESTADO
         self.running:threading.Event = threading.Event()
@@ -169,8 +170,6 @@ class Subscriber:
                 set_registo = self.messages.setdefault(regiao, {}).setdefault(estacao, {}).setdefault(metrica, (mylock.Lock(),set()))
             if qosEfetivo == 2:
                 with set_registo[0].write:
-                    #Reset quando o message_id dá a volta
-                    if message_id==0: set_registo[1].clear()
                     if(message_id in set_registo[1]): return
                     set_registo[1].add(message_id)
             with self.logLock.write:

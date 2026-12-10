@@ -2,7 +2,7 @@ from typing import TypedDict, List,Tuple
 
 # Tipos auxiliares
 EnderecoPorta  = Tuple[str, int]
-FluxoPublicacao = Tuple[str, int, int, int]
+FluxoPublicacao = Tuple[str, int, int, float]
 Subscricao = Tuple[str, int]
 AcaoSubscricao = Tuple[int, bool, str, int]
 
@@ -113,7 +113,7 @@ def ler_config_publisher(
             topico = partes[0]
             qos = int(partes[1].split("=")[1])
             count = int(partes[2].split("=")[1])
-            rate = int(partes[3].split("=")[1])
+            rate = float(partes[3].split("=")[1])
 
             config["publish"].append(
                 (topico, qos, count, rate)

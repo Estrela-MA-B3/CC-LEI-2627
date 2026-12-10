@@ -694,8 +694,6 @@ class Broker:
 
 
         with self.topicLock.write:
-            #Reset das mensagens quando chegamos ao limite e voltamos ao início
-            if message_id == 0: metric_node.messages.clear()
             metrica_registada = True if message_id in metric_node.messages else False
             # Caso o ack_dic não esteja vazio significa que estemos a lidar com um caso onde o ack do broker se perder, logo não temos que transmitir
             if metrica_registada and metric_node.messages[message_id][1]: return None,None

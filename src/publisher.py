@@ -5,6 +5,7 @@ import subControl
 import eventCast
 import util
 import configParser
+from configParser import FluxoPublicacao
 import mylock
 from typing import List,Dict,Tuple
 
@@ -25,7 +26,7 @@ class Publisher:
         self.log :str = config["log"]
         self.start_after :int= config["start_after"]
         #Vamos assumir que publish é uma lista de (topico, QoS, count, rate)
-        self.publish : List[Tuple[str,int,int,int]]= config["publish"]
+        self.publish : List[FluxoPublicacao]= config["publish"]
         self.drain: int= config["drain"]
         #ESTADO
         self.runningTCP:int = len(self.publish)
@@ -89,7 +90,7 @@ class Publisher:
     # FUNCAO DE THREAD - FAZ SUBSCRICAO/CICLO_UDP
     # ==================================================
 
-    def cicloPublicacao(self,topico:str,qos:int,count:int,rate:int,registaPub:bool):
+    def cicloPublicacao(self,topico:str,qos:int,count:int,rate:float,registaPub:bool):
         try:
             if registaPub:
                 #Manda a mensagem de registo de publicação
@@ -114,7 +115,7 @@ class Publisher:
     # CICLO_UDP - RESPONSAVEL POR ENVIAR METRICAS COM THREADS
     # ==========================================================
 
-    def cicloUDP(self,topico:str,qos:int,count:int,rate:int):
+    def cicloUDP(self,topico:str,qos:int,count:int,rate:float):
         data_socket = None
         parar = threading.Event()
         message_id = 1
@@ -132,7 +133,7 @@ class Publisher:
                 thread_send = threading.Thread(target=self.enviaMetrica,args=(topico,acks,data_socket,message_id,qos,acks_lock))
                 thread_send.start()
                 count -= 1
-                message_id = (message_id + 1) % 65536
+                message_id = (message_id + 1) 
                 time.sleep(1/rate)
             espera = time.monotonic()
             while (time.monotonic()-espera < self.drain and not parar.is_set()):
