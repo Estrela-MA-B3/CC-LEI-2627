@@ -306,10 +306,10 @@ class Broker:
             with ack_dic[0].read:
                 lista = list(ack_dic[1].items())
             if not lista: break
-            for id_sub, tempo in lista:
+            for id_sub, registo in lista:
                 evicted = False
                 # Verifica se está no momento de fazer evict 
-                if time.monotonic() - tempo > self.evict_after:
+                if time.monotonic() - registo > self.evict_after:
                     thread = threading.Thread(target=self.terminacaoOrdenada,args=(False, id_sub, sub_dic[id_sub][0]))
                     thread.start()
                     evicted=True

@@ -3,5 +3,11 @@ from readerwriterlock import rwlock
 class Lock:
     def __init__(self):
         self.lock = rwlock.RWLockWrite()
-        self.read = self.lock.gen_rlock()
-        self.write = self.lock.gen_wlock()
+
+    @property
+    def read(self):
+        return self.lock.gen_rlock()
+
+    @property
+    def write(self):
+        return self.lock.gen_wlock()
